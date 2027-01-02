@@ -657,7 +657,9 @@ _CONTROL_INPUT_TYPES = {"radio", "range", "url"}
 _FRONT_MATTER_TAGS = {"d-front-matter", "dt-front-matter", "d-bibliography", "dt-bibliography"}
 _DATA_SCRIPT_TYPES = {"application/json", "application/ld+json", "text/json", "text/front-matter", "text/bibtex"}
 _SKIP_RENDER_TAGS = {"script", "template", "nav", "style", "head"} | _FRONT_MATTER_TAGS
-_BOUNDARY_TAGS = {"article", "main", "body", "html", "head", "header", "footer", "nav", "aside", "figure"}
+_CHROME_TAGS = {"header", "footer", "nav", "aside"}
+_TABLE_INNER_TAGS = {"td", "th", "tr", "tbody", "thead", "tfoot"}
+_BOUNDARY_TAGS = {"article", "main", "body", "html", "head", "figure"} | _CHROME_TAGS
 
 
 @dataclass(frozen=True)
@@ -742,13 +744,102 @@ def _is_chart_box(node, node_stats: NodeStats, *, allow_empty_stub: bool = False
     return node_stats.prose_words <= 180
 
 
-def _can_coalesce_into(parent, parent_stats: NodeStats, *, css_hidden: bool = False) -> bool:
-    if parent.tag not in {"div", "section"} or css_hidden:
+def _is_widget_layout_table(node, node_stats: NodeStats) -> bool:
+    return (
+        node.tag == "table"
+        and not node_stats.has_prose_descendant
+        and not node_stats.has_section_heading
+        and not node_stats.has_iframe_descendant
+        and not node_stats.has_pre_descendant
+        and not node_stats.has_direct_blockquote
+        and not (node_stats.has_real_image and not node_stats.has_active_widget)
+        and node_stats.prose_words <= 60
+    )
+
+
+def _is_widget_pair_wrapper(node, node_stats: NodeStats) -> bool:
+    return (
+        node.tag in {"div", "section"}
+        and node_stats.has_controls
+        and (node_stats.has_canvas or node_stats.has_plot_mount)
+        and not node_stats.has_prose_descendant
+        and not node_stats.has_section_heading
+        and not node_stats.has_iframe_descendant
+        and not node_stats.has_table_descendant
+        and not node_stats.has_pre_descendant
+        and not node_stats.has_direct_blockquote
+        and node_stats.prose_words <= 45
+    )
+
+
+def _enclosing_widget_pair_wrapper(node, stats: dict):
+    for ancestor in node.iterancestors():
+        if not isinstance(ancestor.tag, str) or ancestor.tag in _BOUNDARY_TAGS:
+            return None
+        ancestor_stats = stats.get(ancestor)
+        if ancestor_stats is not None and _is_widget_pair_wrapper(ancestor, ancestor_stats):
+            return ancestor
+    return None
+
+
+def _is_plot_only_figure(node, node_stats: NodeStats) -> bool:
+    return (
+        node.tag == "figure"
+        and not node_stats.has_real_image
+        and not node_stats.has_prose_descendant
+        and not node_stats.has_iframe_descendant
+        and not node_stats.has_direct_blockquote
+        and not node_stats.has_pre_descendant
+        and not node_stats.has_table_descendant
+        and (node_stats.has_canvas or node_stats.has_plot_mount or node_stats.prose_words <= 15)
+    )
+
+
+def _is_interactive_figure_boundary(node, node_stats: NodeStats) -> bool:
+    is_pic = node_stats.has_real_image and not node_stats.has_active_widget
+    if (
+        is_pic
+        or node_stats.has_direct_blockquote
+        or node_stats.has_pre_descendant
+        or node_stats.has_table_descendant
+    ):
+        return False
+    if node_stats.has_iframe_descendant:
+        return node_stats.has_active_widget and node_stats.has_controls
+    return True
+
+
+def _enclosing_widget_layout_table(node, stats: dict):
+    for ancestor in node.iterancestors():
+        if not isinstance(ancestor.tag, str) or ancestor.tag in _BOUNDARY_TAGS:
+            return None
+        if ancestor.tag == "table":
+            ancestor_stats = stats.get(ancestor)
+            if ancestor_stats is not None and _is_widget_layout_table(ancestor, ancestor_stats):
+                return ancestor
+            return None
+    return None
+
+
+def _can_coalesce_into(parent, parent_stats: NodeStats, *, css_hidden: bool = False, stats: dict | None = None) -> bool:
+    if css_hidden:
+        return False
+    if _is_widget_layout_table(parent, parent_stats):
+        return True
+    if parent.tag in _TABLE_INNER_TAGS and stats is not None and _enclosing_widget_layout_table(parent, stats) is not None:
+        return True
+    if parent.tag not in {"div", "section"}:
         return False
     name = f"{parent.get('id') or ''} {parent.get('class') or ''}"
     if NEGATIVE.search(name):
         return False
-    if parent_stats.has_figure_descendant or parent_stats.has_iframe_descendant:
+    if parent_stats.has_iframe_descendant:
+        return False
+    if (
+        parent_stats.has_figure_descendant
+        and not _is_widget_pair_wrapper(parent, parent_stats)
+        and (stats is None or _enclosing_widget_pair_wrapper(parent, stats) is None)
+    ):
         return False
     if _is_chart_box(parent, parent_stats):
         return parent_stats.has_plot_mount or parent_stats.has_controls or parent_stats.has_canvas
@@ -949,15 +1040,11 @@ def index_tree(root) -> PageIndex:
             hard_boundaries.add(node)
             continue
         if node.tag == "figure":
-            is_pic = node_stats.has_real_image and not node_stats.has_active_widget
-            if (
-                not is_pic
-                and not node_stats.has_iframe_descendant
-                and not node_stats.has_direct_blockquote
-                and not node_stats.has_pre_descendant
-                and not node_stats.has_table_descendant
-            ):
-                hard_boundaries.add(node)
+            if _is_interactive_figure_boundary(node, node_stats):
+                if _is_plot_only_figure(node, node_stats) and _enclosing_widget_pair_wrapper(node, stats) is not None:
+                    seeds.append(node)
+                else:
+                    hard_boundaries.add(node)
             continue
         if _is_chart_box(node, node_stats) and (node_stats.has_plot_mount or node_stats.has_controls):
             seeds.append(node)
@@ -978,6 +1065,8 @@ def index_tree(root) -> PageIndex:
         if node.tag == "script" and node.getparent() is not None:
             script_type = (node.get("type") or "").split(";", 1)[0].strip().lower()
             if script_type in _DATA_SCRIPT_TYPES:
+                continue
+            if any(ancestor.tag in _CHROME_TAGS for ancestor in node.iterancestors()):
                 continue
             parent = node.getparent()
             if (
@@ -1001,7 +1090,7 @@ def index_tree(root) -> PageIndex:
                 break
             if parent.tag in _BOUNDARY_TAGS or parent in hard_boundaries:
                 break
-            if not _can_coalesce_into(parent, stats[parent], css_hidden=parent in css_hidden_nodes):
+            if not _can_coalesce_into(parent, stats[parent], css_hidden=parent in css_hidden_nodes, stats=stats):
                 break
             current = parent
         if current is seed:

@@ -462,6 +462,38 @@ class RealFixtureRegressionTests(unittest.TestCase):
         self.assertIn("Recoverable", markdown)
         self.assertIn("Substantial paragraph", markdown)
 
+    def test_widget_layout_table_plot_figure_pair_iframe_figure_and_header_script(self):
+        source = (
+            '<html><body><main>'
+            '<header><h1>Interactive Study</h1>'
+            '<div class="actions"><script type="module" src="https://example.org/player.js"></script>'
+            '<button type="button">Cite</button></div></header>'
+            '<article>'
+            '<p>Opening paragraph long enough to be treated as real article prose by the extractor.</p>'
+            '<div id="plot-pair"><div><figure><canvas></canvas></figure></div>'
+            '<div><span>Shape</span><button type="button">Uniform</button><button type="button">Bell</button></div></div>'
+            '<table id="plot-grid"><tr><td>f0</td><td>f1</td></tr>'
+            '<tr><td><svg id="chart_0" width="200" height="100"></svg></td>'
+            '<td><svg id="chart_1" width="200" height="100"></svg></td></tr></table>'
+            '<figure id="atlas-map"><img src="/preview.png" width="800" height="400" alt="Preview">'
+            '<iframe data-src="/atlas.html"></iframe>'
+            '<button type="button">Open map</button><button type="button">Back</button>'
+            '<script>console.log("swap");</script></figure>'
+            '<figure id="video-embed"><iframe src="https://www.youtube.com/embed/abc"></iframe></figure>'
+            '<p>Closing paragraph long enough to be treated as real article prose by the extractor.</p>'
+            '</article></main></body></html>'
+        )
+        markdown, _ = article_markdown(source, PAGE)
+        self.assertNotIn("actions", markdown)
+        self.assertIn("#plot-pair", markdown)
+        self.assertNotIn("Shape", markdown)
+        self.assertIn("#plot-grid", markdown)
+        self.assertNotIn("| f0 | f1 |", markdown)
+        self.assertIn("#atlas-map", markdown)
+        self.assertNotIn("Preview", markdown)
+        self.assertIn("https://www.youtube.com/embed/abc", markdown)
+        self.assertNotIn("#video-embed", markdown)
+
 
 if __name__ == "__main__":
     unittest.main()
