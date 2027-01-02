@@ -795,12 +795,18 @@ function buildWiresForBlock(fn, rows, startRow) {
 
   const railVars = [];
   const directLinks = [];
+  const deadDefs = [];
 
   for (const v of vars.values()) {
     const nonEntry = v.events.filter(e => e.kind !== "entry");
     if (nonEntry.length === 0) continue;
     if (!v.isState && !v.isParam) {
-      if (nonEntry.length < 2) continue;
+      if (nonEntry.length < 2) {
+        if (nonEntry.length === 1 && nonEntry[0].kind === "def" && nonEntry[0].rowObj && nonEntry[0].rowObj.kind === "stmt") {
+          deadDefs.push({ varName: v.name, cat: v.cat, rowObj: nonEntry[0].rowObj });
+        }
+        continue;
+      }
       if (!nonEntry.some(e => e.kind === "def")) continue;
     }
     if (v.isState && !v.events.some(e => e.kind === "entry")) {
@@ -886,6 +892,7 @@ function buildWiresForBlock(fn, rows, startRow) {
     byName,
     paramWires,
     directLinks,
+    deadDefs,
     totalLanes: localLaneOffset + localEnds.length,
   };
 }
@@ -1280,6 +1287,79 @@ function renderProcessOnCanvas(m, box, parentG) {
   pg.appendChild(orbitG);
 }
 
+function renderSinkGlyph(sink, cx, cy) {
+  const g = el("g", { class: "expand-glyph" });
+  if (sink === "network") {
+    const c = colorOf("io");
+    g.appendChild(el("path", {
+      d: `M ${cx - 4} ${cy + 3.5} L ${cx + 3.5} ${cy - 4} M ${cx - 1} ${cy - 4} L ${cx + 3.5} ${cy - 4} L ${cx + 3.5} ${cy + 0.5}`,
+      fill: "none",
+      stroke: c,
+      "stroke-width": 1.5,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }));
+    attachTooltip(g, "Network I/O sink");
+  } else if (sink === "disk") {
+    const c = colorOf("phase");
+    g.appendChild(el("ellipse", { cx, cy: cy - 2.6, rx: 4.2, ry: 1.7, fill: "none", stroke: c, "stroke-width": 1.25 }));
+    g.appendChild(el("path", {
+      d: `M ${cx - 4.2} ${cy - 2.6} L ${cx - 4.2} ${cy + 2.6} A 4.2 1.7 0 0 0 ${cx + 4.2} ${cy + 2.6} L ${cx + 4.2} ${cy - 2.6}`,
+      fill: "none",
+      stroke: c,
+      "stroke-width": 1.25,
+    }));
+    attachTooltip(g, "Disk / storage sink");
+  } else if (sink === "cancel") {
+    const c = colorOf("error");
+    g.appendChild(el("circle", { cx, cy, r: 4.5, fill: "none", stroke: c, "stroke-width": 1.25 }));
+    g.appendChild(el("rect", { x: cx - 2, y: cy - 2, width: 4, height: 4, rx: 0.7, fill: c }));
+    attachTooltip(g, "Cancel / halt sink");
+  } else if (sink === "spawn") {
+    const c = colorOf("task");
+    g.appendChild(el("path", {
+      d: `M ${cx - 4} ${cy} L ${cx - 0.5} ${cy} L ${cx + 3.5} ${cy - 3} M ${cx - 0.5} ${cy} L ${cx + 3.5} ${cy + 3}`,
+      fill: "none",
+      stroke: c,
+      "stroke-width": 1.4,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }));
+    g.appendChild(el("circle", { cx: cx + 3.5, cy: cy - 3, r: 1.3, fill: c }));
+    g.appendChild(el("circle", { cx: cx + 3.5, cy: cy + 3, r: 1.3, fill: c }));
+    attachTooltip(g, "Async task spawn");
+  } else if (sink === "ui") {
+    const c = colorOf("action");
+    g.appendChild(el("rect", { x: cx - 4.5, y: cy - 3.5, width: 9, height: 7, rx: 1.6, fill: "none", stroke: c, "stroke-width": 1.25 }));
+    g.appendChild(el("circle", { cx, cy, r: 1.4, fill: c }));
+    attachTooltip(g, "UI presentation effect");
+  } else if (sink === "throw") {
+    const c = colorOf("error");
+    g.appendChild(el("path", {
+      d: `M ${cx} ${cy - 3.8} L ${cx} ${cy + 0.8}`,
+      stroke: c,
+      "stroke-width": 1.6,
+      "stroke-linecap": "round",
+    }));
+    g.appendChild(el("circle", { cx, cy: cy + 3.2, r: 1.1, fill: c }));
+    attachTooltip(g, "Error exit");
+  } else if (sink === "return") {
+    const c = colorOf("error");
+    g.appendChild(el("path", {
+      d: `M ${cx - 4} ${cy} L ${cx + 3.2} ${cy} M ${cx + 0.5} ${cy - 2.8} L ${cx + 3.5} ${cy} L ${cx + 0.5} ${cy + 2.8}`,
+      fill: "none",
+      stroke: c,
+      "stroke-width": 1.4,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }));
+    attachTooltip(g, "Return output");
+  } else {
+    return null;
+  }
+  return g;
+}
+
 function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, layers) {
   const fn = blk.fn;
   const yStart = rowY(blk.startRow);
@@ -1341,7 +1421,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     layers.layerBrackets.appendChild(el("path", { d: pathD, fill: cFill, class: bCls || null }));
   }
 
-  // Flat matte statement bars + INLINE WIRE CAPSULES for pure single-variable mutations!
+  // Flat matte statement bars + INLINE WIRE CAPSULES + EXPLICIT WORLD SINKS!
   const capsuleRows = new Set();
   for (const r of blk.rows) {
     const st = r.stmt;
@@ -1456,7 +1536,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       "font-weight": isHead ? 600 : 500,
       fill: textFill,
       class: "bar-op",
-    }, trunc(st.op || "", 26)));
+    }, trunc(st.op || "", 24)));
 
     if (st && st.src) {
       barG.appendChild(el("text", {
@@ -1466,8 +1546,15 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
         "font-size": 7.4,
         fill: isHead ? "rgba(248,250,252,0.72)" : cssVar("--ink-2"),
         class: "bar-src",
-      }, trunc(st.src, Math.max(24, Math.floor((mainBarW - 28) / 4.6)))));
+      }, trunc(st.src, Math.max(22, Math.floor((mainBarW - 36) / 4.6)))));
       attachTooltip(barG, `L${st.line} · ${st.src}`);
+    }
+
+    // Explicit world-exit sink icon on right side of effect/exit bars
+    if (!isHead && st && st.sink && !(r.childBlock && st.sink === "network")) {
+      const sinkX = rx + mainBarW - (hasExpandableCall ? 24 : 13);
+      const sg = renderSinkGlyph(st.sink, sinkX, ry + BAR_H / 2);
+      if (sg) barG.appendChild(sg);
     }
 
     if (isGuard) {
@@ -1510,16 +1597,83 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     layers.layerBars.appendChild(barG);
   }
 
-  // 1. DIRECT VERTICAL BAR-TO-BAR WIRES (Drawing #4 — dots ONLY on output/input seams!)
+  // Identify direct links that are FORWARDED through an expanded child callee (so we draw ONE continuous forward pipe, never a duplicate ghost line!)
   const wireKeyPrefix = `${blk.procId}:${blk.colDepth}:${blk.fnId}:${blk.startRow}:`;
+  const forwardedLinks = new Map(); // childBlock -> { dl, targetWx, targetY }
+  const forwardedDlSet = new Set();
+
   const pairBuckets = new Map();
   for (const dl of blk.wires.directLinks) {
     const key = `${dl.fromRowObj.row}->${dl.toRowObj.row}`;
     if (!pairBuckets.has(key)) pairBuckets.set(key, []);
     pairBuckets.get(key).push(dl);
   }
+
+  const directConnectedPairs = new Set();
+  for (const [pairKey, links] of pairBuckets.entries()) {
+    directConnectedPairs.add(pairKey);
+    links.forEach((dl, idx) => {
+      const fromLeft = cm.barX0 + dl.fromRowObj.depth * INDENT_W;
+      const toLeft = cm.barX0 + dl.toRowObj.depth * INDENT_W;
+      const minX = Math.max(fromLeft, toLeft) + (links.length > 1 ? 26 : 20);
+      const wx = snap(minX + idx * 22);
+      const y2 = rowY(dl.toRowObj.row) + (capsuleRows.has(dl.toRowObj.row) ? 2 : 0);
+
+      // Check if an expanded childBlock on fromRowObj produces this exact variable
+      const matchingCb = blk.childBlocks.find(cb =>
+        cb.fromRow === dl.fromRowObj.row &&
+        cb.fromStmt.defs &&
+        cb.fromStmt.defs.some(d => d.name === dl.varName)
+      );
+      if (matchingCb) {
+        forwardedLinks.set(matchingCb, { dl, targetWx: wx, targetY: y2 });
+        forwardedDlSet.add(dl);
+      }
+    });
+  }
+
+  // 0. QUIET ORDERED SIDE-EFFECT SEQUENCE THREADS (distinguishes pure execution order from data flow!)
+  for (let i = 0; i < blk.rows.length - 1; i++) {
+    const rA = blk.rows[i];
+    const rB = blk.rows[i + 1];
+    if (rA.depth !== rB.depth) continue;
+    if (rA.kind === "case_head" || rA.kind === "else_head" || rA.kind === "catch_head") continue;
+    if (rB.kind === "case_head" || rB.kind === "else_head" || rB.kind === "catch_head") continue;
+    if (rA.kind === "bracket_head") continue;
+    if (rA.stmt && (rA.stmt.kind === "return" || rA.stmt.kind === "throw" || rA.stmt.kind === "flow_end")) continue;
+    if (directConnectedPairs.has(`${rA.row}->${rB.row}`)) continue;
+
+    const sx = snap(cm.barX0 + rA.depth * INDENT_W + 10);
+    const sy1 = rowY(rA.row) + BAR_H - (capsuleRows.has(rA.row) ? 2 : 0);
+    const sy2 = rowY(rB.row) + (capsuleRows.has(rB.row) ? 2 : 0);
+    if (sy2 <= sy1 + 2) continue;
+    const midY = (sy1 + sy2) / 2;
+    const ordG = el("g", { class: "rail-key", opacity: 0.55 });
+    ordG.appendChild(el("line", {
+      x1: sx,
+      y1: sy1 + 1,
+      x2: sx,
+      y2: sy2 - 1,
+      stroke: cssVar("--border-strong"),
+      "stroke-width": 1.25,
+      "stroke-dasharray": "2 2",
+    }));
+    ordG.appendChild(el("path", {
+      d: `M ${sx - 2.6} ${midY - 1.5} L ${sx} ${midY + 1.8} L ${sx + 2.6} ${midY - 1.5}`,
+      fill: "none",
+      stroke: cssVar("--ink-3"),
+      "stroke-width": 1.2,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }));
+    attachTooltip(ordG, "Execution order (no shared data)");
+    layers.layerWireHalos.appendChild(ordG);
+  }
+
+  // 1. DIRECT VERTICAL BAR-TO-BAR WIRES (Drawing #4 — dots ONLY on output/input seams!)
   for (const links of pairBuckets.values()) {
     links.forEach((dl, idx) => {
+      if (forwardedDlSet.has(dl)) return; // Drawn as unbroken forward pipe out of expanded callee!
       const col = colorOf(dl.cat);
       const wKey = wireKeyPrefix + dl.varName;
       const fromLeft = cm.barX0 + dl.fromRowObj.depth * INDENT_W;
@@ -1559,7 +1713,19 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     });
   }
 
-  // 2. LONG-RANGE & STATE LEFT RAILS — organic rounded Q-corners, separate halo layer, ZERO broken joints!
+  // Subtle dead-end caps for unconsumed local definitions so nothing disappears silently!
+  for (const dd of (blk.wires.deadDefs || [])) {
+    const col = colorOf(dd.cat);
+    const dx = snap(cm.barX0 + dd.rowObj.depth * INDENT_W + 24);
+    const dy = rowY(dd.rowObj.row) + BAR_H;
+    const dg = el("g", { class: "rail-key", opacity: 0.55 });
+    dg.appendChild(el("line", { x1: dx, y1: dy, x2: dx, y2: dy + 6, stroke: col, "stroke-width": 1.4 }));
+    dg.appendChild(el("line", { x1: dx - 4, y1: dy + 6, x2: dx + 4, y2: dy + 6, stroke: col, "stroke-width": 1.4, "stroke-linecap": "round" }));
+    attachTooltip(dg, `Unused output: ${dd.varName}`);
+    layers.layerWires.appendChild(dg);
+  }
+
+  // 2. LONG-RANGE & STATE LEFT RAILS — SSA SPLIT ON TOP-LEVEL MUTATIONS + ORGANIC ROUNDED Q-CORNERS!
   const incomingParamY = paramEntryYByBlock.get(blk) || new Map();
 
   for (const w of blk.wires.list) {
@@ -1575,11 +1741,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
 
     const customStartY = incomingParamY.get(w.name);
     const yEntry = customStartY !== undefined ? customStartY : (w.hasEntry ? snap(yStart - 12) : tapYs[0]);
-    const yMin = Math.min(yEntry, ...tapYs);
-    const yMax = Math.max(yEntry, ...tapYs);
-    const yBot = yMax;
 
-    // Entry terminal dot/square ONLY when not fed by an incoming cross-column ribbon
     if (w.hasEntry && customStartY === undefined) {
       if (w.isState) {
         wg.appendChild(el("rect", { x: wx - 3.5, y: yEntry - 3.5, width: 7, height: 7, rx: 1.5, fill: col }));
@@ -1588,59 +1750,127 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       }
     }
 
-    // Build ONE continuous organic path for the vertical spine + smooth rounded Q-elbows into every tap!
-    const lastEv = nonEntryEvents[nonEntryEvents.length - 1];
-    const lastRy = tapYMap.get(`${w.name}@${lastEv.row}`);
-    const lastBarLeft = cm.barX0 + lastEv.rowObj.depth * INDENT_W;
-    const hasBottomTurn = !w.isPersisted && lastRy === yMax && yMax > yMin + 1;
-    const rCorner = hasBottomTurn ? Math.min(6.5, (lastBarLeft - wx) * 0.45, (yMax - yMin) * 0.45) : 0;
+    // Split top-level state mutations into clean SSA stretches (old wire ends INTO mutate; new wire exits OUT BELOW mutate!)
+    const segments = [];
+    let segStart = yEntry;
+    let segFromMutate = false;
+    let segEvs = [];
 
-    if (yMax > yMin) {
-      const spineD = hasBottomTurn
-        ? `M ${wx} ${yMin} L ${wx} ${yMax - rCorner} Q ${wx} ${yMax} ${wx + rCorner} ${yMax} L ${lastBarLeft} ${yMax}`
-        : `M ${wx} ${yMin} L ${wx} ${yMax}`;
-      layers.layerWireHalos.appendChild(el("path", { d: spineD, fill: "none", stroke: halo, "stroke-width": sw + 2.6, "stroke-linecap": "round" }));
-      wg.appendChild(el("path", { d: spineD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
-    }
-
-    if (w.isPersisted) {
-      const capD = `M ${wx} ${yBot} L ${wx} ${yBot + 9}`;
-      wg.appendChild(el("path", { d: capD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
-      wg.appendChild(el("rect", { x: wx - 3.5, y: yBot + 9, width: 7, height: 7, rx: 1.5, fill: col }));
-    }
-
-    // Organic rounded branches into each tapped bar (halos strictly in lower layerWireHalos!)
-    nonEntryEvents.forEach((ev, idx) => {
+    for (let i = 0; i < nonEntryEvents.length; i++) {
+      const ev = nonEntryEvents[i];
       const ry = tapYMap.get(`${w.name}@${ev.row}`);
-      const barLeft = cm.barX0 + ev.rowObj.depth * INDENT_W;
-      const isBottomCorner = hasBottomTurn && idx === nonEntryEvents.length - 1;
+      const isTopMutate = ev.kind === "mutate" && ev.rowObj.depth === 0 && i < nonEntryEvents.length - 1;
+      segEvs.push({ ev, ry, isSsaSplitIn: isTopMutate });
+      if (isTopMutate) {
+        segments.push({ yStart: segStart, fromMutate: segFromMutate, endsAtMutate: true, evs: segEvs, splitRowObj: ev.rowObj, splitRy: ry });
+        // Next SSA generation exits cleanly out of the bottom-left of the mutation bar/capsule!
+        const exitY = snap(rowY(ev.row) + BAR_H - (capsuleRows.has(ev.row) ? 2 : 0));
+        segStart = exitY;
+        segFromMutate = true;
+        segEvs = [];
+      }
+    }
+    if (segEvs.length) {
+      segments.push({ yStart: segStart, fromMutate: segFromMutate, endsAtMutate: false, evs: segEvs, splitRowObj: null, splitRy: null });
+    }
 
-      if (!isBottomCorner) {
-        let tapD;
-        const canFilletAbove = ry > yMin + 4 && (barLeft - wx) > 8;
-        const canFilletBelow = ry === yMin && yMax > ry + 4 && customStartY === undefined && !w.hasEntry && (barLeft - wx) > 8;
-        if (canFilletAbove) {
-          const rf = Math.min(5.5, (barLeft - wx) * 0.4, (ry - yMin) * 0.45);
-          tapD = `M ${wx} ${ry - rf} Q ${wx} ${ry} ${wx + rf} ${ry} L ${barLeft} ${ry}`;
-        } else if (canFilletBelow) {
-          const rf = Math.min(5.5, (barLeft - wx) * 0.4, (yMax - ry) * 0.45);
-          tapD = `M ${barLeft} ${ry} L ${wx + rf} ${ry} Q ${wx} ${ry} ${wx} ${ry + rf}`;
-        } else {
-          tapD = `M ${wx} ${ry} L ${barLeft} ${ry}`;
-        }
-        layers.layerWireHalos.appendChild(el("path", { d: tapD, fill: "none", stroke: halo, "stroke-width": sw + 2.4, "stroke-linecap": "round" }));
-        wg.appendChild(el("path", { d: tapD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
+    for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+      const seg = segments[sIdx];
+      const isFinalSeg = sIdx === segments.length - 1;
+      const segYs = seg.evs.map(x => x.ry);
+      const yMin = Math.min(seg.yStart, ...segYs);
+      const yMax = Math.max(seg.yStart, ...segYs);
+      const lastItem = seg.evs[seg.evs.length - 1];
+      const lastBarLeft = cm.barX0 + lastItem.ev.rowObj.depth * INDENT_W;
+
+      // If this SSA generation emerged from a top-level mutation above, curve cleanly out of the bottom of that mutation bar into wx!
+      if (seg.fromMutate) {
+        const prevMut = segments[sIdx - 1];
+        const srcX = snap(cm.barX0 + prevMut.splitRowObj.depth * INDENT_W + 12);
+        const srcY = seg.yStart;
+        const turnY = snap(srcY + 6);
+        const outD = roundedOrthoPath([[srcX, srcY], [srcX, turnY], [wx, turnY], [wx, yMax]], 5);
+        // Stop vertical descent early if we curve into lastItem below
+        const hasBotTurn = (!w.isPersisted || !isFinalSeg) && lastItem.ry === yMax && yMax > turnY + 4;
+        const rC = hasBotTurn ? Math.min(6, (lastBarLeft - wx) * 0.45, (yMax - turnY) * 0.45) : 0;
+        const fullD = hasBotTurn
+          ? roundedOrthoPath([[srcX, srcY], [srcX, turnY], [wx, turnY], [wx, yMax], [lastBarLeft, yMax]], Math.max(5, rC))
+          : outD;
+        layers.layerWireHalos.appendChild(el("path", { d: fullD, fill: "none", stroke: halo, "stroke-width": sw + 2.6, "stroke-linecap": "round" }));
+        wg.appendChild(el("path", { d: fullD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
+        wg.appendChild(el("circle", { cx: srcX, cy: srcY, r: 3.4, fill: col, stroke: halo, "stroke-width": 1.3 }));
+
+        // Draw intermediate taps (skip lastItem if already folded into fullD)
+        seg.evs.forEach((item, idx) => {
+          const barLeft = cm.barX0 + item.ev.rowObj.depth * INDENT_W;
+          const folded = hasBotTurn && idx === seg.evs.length - 1;
+          if (!folded) {
+            const rf = Math.min(5.5, (barLeft - wx) * 0.4, Math.max(0, (item.ry - turnY) * 0.45));
+            const tapD = rf >= 3
+              ? `M ${wx} ${item.ry - rf} Q ${wx} ${item.ry} ${wx + rf} ${item.ry} L ${barLeft} ${item.ry}`
+              : `M ${wx} ${item.ry} L ${barLeft} ${item.ry}`;
+            layers.layerWireHalos.appendChild(el("path", { d: tapD, fill: "none", stroke: halo, "stroke-width": sw + 2.4, "stroke-linecap": "round" }));
+            wg.appendChild(el("path", { d: tapD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
+          }
+          wg.appendChild(el("circle", {
+            cx: barLeft,
+            cy: item.ry,
+            r: item.ev.kind === "mutate" ? 3.8 : 3.2,
+            fill: item.ev.kind === "read" ? halo : col,
+            stroke: item.ev.kind === "read" ? col : halo,
+            "stroke-width": item.ev.kind === "read" ? 1.8 : 1.3,
+          }));
+        });
+        continue;
       }
 
-      wg.appendChild(el("circle", {
-        cx: barLeft,
-        cy: ry,
-        r: ev.kind === "mutate" ? 3.8 : 3.2,
-        fill: ev.kind === "read" ? halo : col,
-        stroke: ev.kind === "read" ? col : halo,
-        "stroke-width": ev.kind === "read" ? 1.8 : 1.3,
-      }));
-    });
+      const hasBottomTurn = (!w.isPersisted || !isFinalSeg) && lastItem.ry === yMax && yMax > yMin + 1;
+      const rCorner = hasBottomTurn ? Math.min(6.5, (lastBarLeft - wx) * 0.45, (yMax - yMin) * 0.45) : 0;
+
+      if (yMax > yMin) {
+        const spineD = hasBottomTurn
+          ? `M ${wx} ${yMin} L ${wx} ${yMax - rCorner} Q ${wx} ${yMax} ${wx + rCorner} ${yMax} L ${lastBarLeft} ${yMax}`
+          : `M ${wx} ${yMin} L ${wx} ${yMax}`;
+        layers.layerWireHalos.appendChild(el("path", { d: spineD, fill: "none", stroke: halo, "stroke-width": sw + 2.6, "stroke-linecap": "round" }));
+        wg.appendChild(el("path", { d: spineD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
+      }
+
+      seg.evs.forEach((item, idx) => {
+        const barLeft = cm.barX0 + item.ev.rowObj.depth * INDENT_W;
+        const isBottomCorner = hasBottomTurn && idx === seg.evs.length - 1;
+        if (!isBottomCorner) {
+          let tapD;
+          const canFilletAbove = item.ry > yMin + 4 && (barLeft - wx) > 8;
+          const canFilletBelow = item.ry === yMin && yMax > item.ry + 4 && customStartY === undefined && !w.hasEntry && (barLeft - wx) > 8;
+          if (canFilletAbove) {
+            const rf = Math.min(5.5, (barLeft - wx) * 0.4, (item.ry - yMin) * 0.45);
+            tapD = `M ${wx} ${item.ry - rf} Q ${wx} ${item.ry} ${wx + rf} ${item.ry} L ${barLeft} ${item.ry}`;
+          } else if (canFilletBelow) {
+            const rf = Math.min(5.5, (barLeft - wx) * 0.4, (yMax - item.ry) * 0.45);
+            tapD = `M ${barLeft} ${item.ry} L ${wx + rf} ${item.ry} Q ${wx} ${item.ry} ${wx} ${item.ry + rf}`;
+          } else {
+            tapD = `M ${wx} ${item.ry} L ${barLeft} ${item.ry}`;
+          }
+          layers.layerWireHalos.appendChild(el("path", { d: tapD, fill: "none", stroke: halo, "stroke-width": sw + 2.4, "stroke-linecap": "round" }));
+          wg.appendChild(el("path", { d: tapD, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
+        }
+        wg.appendChild(el("circle", {
+          cx: barLeft,
+          cy: item.ry,
+          r: item.ev.kind === "mutate" ? 3.8 : 3.2,
+          fill: item.ev.kind === "read" ? halo : col,
+          stroke: item.ev.kind === "read" ? col : halo,
+          "stroke-width": item.ev.kind === "read" ? 1.8 : 1.3,
+        }));
+      });
+    }
+
+    // Persisted state store-commit cap at final bottom
+    if (w.isPersisted) {
+      const yBot = Math.max(...tapYs);
+      wg.appendChild(el("path", { d: `M ${wx} ${yBot} L ${wx} ${yBot + 9}`, fill: "none", stroke: col, "stroke-width": sw, "stroke-linecap": "round", class: "wire-main" }));
+      wg.appendChild(el("rect", { x: wx - 4, y: yBot + 9, width: 8, height: 8, rx: 2, fill: col }));
+    }
 
     attachTooltip(wg, w.type && w.type !== "Unknown" ? `${w.name} : ${w.type}` : w.name);
     wg.addEventListener("mouseenter", () => { STATE.hoverWireKey = wKey; applyFocusHighlight(); });
@@ -1648,10 +1878,27 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     layers.layerWires.appendChild(wg);
   }
 
-  // Horizontal rail key above Col 0 of each process
+  // Horizontal rail key above Col 0 of each process — clamped cleanly to barW so it NEVER overlaps Col 1!
   if (blk.colDepth === 0) {
     let lx = cm.barX0;
-    for (const w of blk.wires.list.filter(x => x.hasEntry)) {
+    const maxLx = cm.barX0 + cm.barW - 14;
+    const entryWires = blk.wires.list.filter(x => x.hasEntry);
+    for (let i = 0; i < entryWires.length; i++) {
+      const w = entryWires[i];
+      const estW = w.name.length * 6.0 + 18;
+      if (lx + estW > maxLx && i > 0) {
+        const rem = entryWires.length - i;
+        layers.layerHeaders.appendChild(el("text", {
+          x: lx + 2,
+          y: yStart - 10,
+          "font-family": "var(--mono)",
+          "font-size": 9,
+          "font-weight": 600,
+          fill: cssVar("--ink-3"),
+          class: "rail-key",
+        }, `+${rem}`));
+        break;
+      }
       const col = colorOf(w.cat);
       const pg = el("g", { class: "wire-group rail-key", "data-wire": wireKeyPrefix + w.name, "data-cat": w.cat });
       const txt = el("text", { x: lx + 11, y: yStart - 10, "font-family": "var(--mono)", "font-size": 9.5, "font-weight": 600, fill: col }, w.name);
@@ -1664,11 +1911,11 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       pg.insertBefore(ic, txt);
       pg.addEventListener("mouseenter", () => { STATE.hoverWireKey = wireKeyPrefix + w.name; applyFocusHighlight(); });
       pg.addEventListener("mouseleave", () => { STATE.hoverWireKey = null; applyFocusHighlight(); });
-      lx += tw + 18;
+      lx += tw + 16;
     }
   }
 
-  // 3. ZERO-CROSSING STRAIGHT & ORGANIC RIBBON CABLES ACROSS EXPANDED CALL COLUMNS
+  // 3. ZERO-CROSSING FORWARD RIBBON CABLES & UNBROKEN FORWARD CALLEE FLOW-THROUGH!
   for (const cb of blk.childBlocks) {
     const nextCm = colMeta[blk.colDepth + 1];
     const childParamY = paramEntryYByBlock.get(cb.block) || new Map();
@@ -1722,21 +1969,37 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       layers.layerBridges.appendChild(el("polygon", { points: `${xBarNext},${yy} ${xBarNext - 6},${yy - 3} ${xBarNext - 6},${yy + 3}`, fill: col }));
     }
 
-    const defOut = (cb.fromStmt.defs && cb.fromStmt.defs[0]) || null;
-    if (defOut && cb.block.endRow >= cb.fromRow) {
-      const retY = snap(rowY(cb.block.endRow) + BAR_H / 2);
-      const col = colorOf(defOut.cat);
-      const retEndY = snap(yFrom + Math.max(11, (n * 9) / 2 + 6));
-      const midX = snap(xFrom + 16);
-      const rg = el("g", { class: "wire-group", "data-wire": wireKeyPrefix + defOut.name, "data-cat": defOut.cat });
-      const retPts = cb.block.endRow > cb.fromRow
-        ? [[xBarNext, retY], [midX, retY], [midX, retEndY], [xFrom + 5, retEndY]]
-        : [[xBarNext, retEndY], [xFrom + 5, retEndY]];
-      const retPath = roundedOrthoPath(retPts, 8);
-      rg.appendChild(el("path", { d: retPath, fill: "none", stroke: col, "stroke-width": 1.5, "stroke-dasharray": "4 3", class: "wire-main" }));
-      rg.appendChild(el("polygon", { points: `${xFrom},${retEndY} ${xFrom + 6},${retEndY - 3} ${xFrom + 6},${retEndY + 3}`, fill: col }));
-      attachTooltip(rg, defOut.name);
-      layers.layerBridges.appendChild(rg);
+    // FORWARD FLOW-THROUGH: callee's output wire sweeps forward and down directly into the next consumer (ZERO backwards dashed return!)
+    const fwd = forwardedLinks.get(cb);
+    if (fwd) {
+      const { dl, targetWx, targetY } = fwd;
+      const col = colorOf(dl.cat);
+      const lastChildRow = cb.block.rows[cb.block.rows.length - 1];
+      const outX = snap(nextCm.barX0 + (lastChildRow ? lastChildRow.depth * INDENT_W : 0) + 22);
+      const outY = rowY(cb.block.endRow) + BAR_H;
+      const sweepY = snap(Math.min(targetY - 6, outY + 7));
+      const fwdPts = [[outX, outY], [outX, sweepY], [targetWx, sweepY], [targetWx, targetY]];
+      const fwdD = roundedOrthoPath(fwdPts, 7);
+
+      const fg = el("g", { class: "wire-group", "data-wire": wireKeyPrefix + dl.varName, "data-cat": dl.cat });
+      layers.layerWireHalos.appendChild(el("path", { d: fwdD, fill: "none", stroke: halo, "stroke-width": 4.6, "stroke-linecap": "round" }));
+      fg.appendChild(el("path", { d: fwdD, fill: "none", stroke: col, "stroke-width": 2, "stroke-linecap": "round", class: "wire-main" }));
+      fg.appendChild(el("circle", { cx: outX, cy: outY, r: 3.3, fill: col, stroke: halo, "stroke-width": 1.2 }));
+      fg.appendChild(el("circle", { cx: targetWx, cy: targetY, r: 3.3, fill: dl.toKind === "mutate" ? col : halo, stroke: col, "stroke-width": 1.8 }));
+      fg.appendChild(el("text", {
+        x: (outX + targetWx) / 2,
+        y: sweepY - 3.5,
+        "text-anchor": "middle",
+        "font-family": "var(--mono)",
+        "font-size": 7,
+        "font-weight": 600,
+        fill: col,
+        class: "port-lbl",
+      }, dl.varName));
+      attachTooltip(fg, dl.type && dl.type !== "Unknown" ? `${dl.varName} : ${dl.type}` : dl.varName);
+      fg.addEventListener("mouseenter", () => { STATE.hoverWireKey = wireKeyPrefix + dl.varName; applyFocusHighlight(); });
+      fg.addEventListener("mouseleave", () => { STATE.hoverWireKey = null; applyFocusHighlight(); });
+      layers.layerWires.appendChild(fg);
     }
   }
 }
@@ -1819,15 +2082,17 @@ function renderSystemBuses(buses, colX, colW, maxY, parentG) {
       lblY = (y1 + y2) / 2 + (lane % 2 === 0 ? -24 : 24);
       arrowDir = goRight ? "right" : "left";
     } else {
-      // Multi-column span (e.g. Import Queue Col 0 -> Python Worker Col 3): bottom trunk highway!
+      // Multi-column span: exit right edge into empty highway corridor (NEVER drop through processes below A!)
       const lane = nextLane("trunk:bottom");
-      const trunkY = snap(maxY + 12 + lane * 26);
-      const x1 = snap(A.x + A.w * 0.55);
-      const hwStart = colX.get(B.col - 1) + colW.get(B.col - 1);
-      const hx = snap(hwStart + HIGHWAY_W - 28 - lane * 20);
-      const y2 = snap(B.y + 84);
-      pts = [[x1, A.y + A.h], [x1, trunkY], [hx, trunkY], [hx, y2], [B.x, y2]];
-      lblX = (x1 + hx) / 2;
+      const trunkY = snap(maxY + 14 + lane * 26);
+      const outIdx = portOutCount.get(b.from + "R") || 0;
+      portOutCount.set(b.from + "R", outIdx + 1);
+      const y1 = snap(A.y + Math.min(A.h - 36, 92 + outIdx * 38));
+      const startHwX = snap(colX.get(A.col) + colW.get(A.col) + HIGHWAY_W - 22 - lane * 16);
+      const endHwX = snap(colX.get(B.col - 1) + colW.get(B.col - 1) + HIGHWAY_W - 28 - lane * 20);
+      const y2 = snap(B.y + 84 + lane * 24);
+      pts = [[A.x + A.w, y1], [startHwX, y1], [startHwX, trunkY], [endHwX, trunkY], [endHwX, y2], [B.x, y2]];
+      lblX = (startHwX + endHwX) / 2;
       lblY = trunkY;
       arrowDir = "right";
     }

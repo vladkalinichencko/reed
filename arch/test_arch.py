@@ -453,6 +453,7 @@ class ArchRulesTests(unittest.TestCase):
             html = render_flow_html(model)
             self.assertIn('data-theme="dark"', html)
             self.assertIn('data-lod="1"', html)
+            self.assertIn("renderSinkGlyph", html)
             self.assertIn("OrderCoordinator.send", html)
             self.assertIn("update sku", html)
 

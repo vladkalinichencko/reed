@@ -419,6 +419,7 @@ def _resolve_callee(
     param_names: set[str],
     field_types: dict[str, dict[str, str]],
     global_prop_types: dict[str, set[str]],
+    protocol_impls: dict[str, set[str]],
 ) -> str | None:
     cleaned = raw.strip()
     if not cleaned or cleaned.startswith("."):
@@ -432,10 +433,19 @@ def _resolve_callee(
     if "." in cleaned:
         head, tail = cleaned.rsplit(".", 1)
         last_head = head.rsplit(".", 1)[-1]
+        inferred_types: list[str] = []
         owner_field_type = field_types.get(owner, {}).get(last_head)
         if owner_field_type:
-            candidates.append(f"{owner_field_type}.{tail}")
-        candidates.extend(f"{t}.{tail}" for t in sorted(global_prop_types.get(last_head, ())))
+            inferred_types.append(owner_field_type)
+        inferred_types.extend(sorted(global_prop_types.get(last_head, ())))
+        expanded_types: list[str] = []
+        for t in inferred_types:
+            if t not in expanded_types:
+                expanded_types.append(t)
+            for impl in sorted(protocol_impls.get(t, ())):
+                if impl not in expanded_types:
+                    expanded_types.append(impl)
+        candidates.extend(f"{t}.{tail}" for t in expanded_types)
         candidates.extend([f"{last_head}.{tail}", cleaned, f"py:{cleaned}"])
     else:
         candidates.extend([f"{owner}.{cleaned}", f"global.{cleaned}", cleaned, f"py:{cleaned}"])
@@ -450,6 +460,7 @@ def _is_trivial_wrapper(
     functions: dict[str, dict[str, Any]],
     field_types: dict[str, dict[str, str]],
     global_prop_types: dict[str, set[str]],
+    protocol_impls: dict[str, set[str]],
 ) -> str | None:
     body = fn.get("body") or []
     if not body or len(body) > 3:
@@ -470,6 +481,7 @@ def _is_trivial_wrapper(
                 param_names,
                 field_types,
                 global_prop_types,
+                protocol_impls,
             )
             if res and res != fn["id"]:
                 targets.append(res)
@@ -544,6 +556,8 @@ def _short_op_label(
         m = re.match(r"^(?:[A-Za-z0-9_]+\.)*([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr_txt)
         if m:
             return m.group(1)
+        if defs and expr_txt in ("true", "false", "[]", "{}", "0", '""', '"None"', "None"):
+            return f"{defs[0]['name']} = {expr_txt}"[:26]
         return expr_txt[:26] if expr_txt else (defs[0]["name"] if defs else "bind")
 
     if kind == "assign":
@@ -658,6 +672,7 @@ def _normalize_stmt(
     env_types: dict[str, str],
     field_types: dict[str, dict[str, str]],
     global_prop_types: dict[str, set[str]],
+    protocol_impls: dict[str, set[str]],
 ) -> dict[str, Any]:
     kind = str(stmt.get("kind") or "stmt")
     line = int(stmt.get("line") or 0)
@@ -805,7 +820,7 @@ def _normalize_stmt(
                 }
             )
     for rc in raw_calls:
-        target_id = _resolve_callee(rc["raw"], owner, functions, param_names, field_types, global_prop_types)
+        target_id = _resolve_callee(rc["raw"], owner, functions, param_names, field_types, global_prop_types, protocol_impls)
         if not target_id or target_id == fn_id:
             continue
         target_id = wrappers.get(target_id, target_id)
@@ -843,6 +858,25 @@ def _normalize_stmt(
     op = _short_op_label(effective_kind, stmt, raw_src, defs, resolved_calls)
     is_wire_op = bool(effective_kind == "assign" and not resolved_calls and len(mutates) == 1 and not defs)
 
+    low_op = op.lower()
+    low_src = raw_src.lower()
+    sink: str | None = None
+    if effective_kind == "throw":
+        sink = "throw"
+    elif effective_kind == "return":
+        sink = "return"
+    elif effective_kind not in ("for", "while", "if", "switch", "do", "guard", "flow_end", "break", "continue"):
+        if has_http or (not defs and any(k in low_src for k in ("urlsession", "repeatingdrops", "download(", "upload(", ".forget("))):
+            sink = "network"
+        elif any(k in low_src for k in (".cancel()", "stopticking", "invalidate()", ".close()")) or low_op == "cancel":
+            sink = "cancel"
+        elif is_task_spawn or (not defs and any(k in low_op for k in ("spawn ", "schedule"))):
+            sink = "spawn"
+        elif not defs and any(k in low_op or k in low_src for k in ("save", "write", "persist", "filemanager", "moveitem", "removeitem", "publish", "mkdir")):
+            sink = "disk"
+        elif not defs and not mutates and any(k in low_op for k in ("show", "present", "report", "scroll", "animate", "notify", "open")):
+            sink = "ui"
+
     node: dict[str, Any] = {
         "id": str(stmt.get("id") or f"{fn_id}:L{line}"),
         "kind": effective_kind,
@@ -850,6 +884,7 @@ def _normalize_stmt(
         "op": op,
         "src": raw_src,
         "effect": effect,
+        "sink": sink,
         "isWireOp": is_wire_op,
         "defs": defs,
         "mutates": mutates,
@@ -860,21 +895,22 @@ def _normalize_stmt(
     recurse_args = (owner, fn_id, src_map, functions, wrappers, param_names, state_set)
     if effective_kind == "guard":
         node["elseBody"] = [
-            _normalize_stmt(ch, *recurse_args, dict(env_types), field_types, global_prop_types)
+            _normalize_stmt(ch, *recurse_args, dict(env_types), field_types, global_prop_types, protocol_impls)
             for ch in (stmt.get("else") or [])
+            if ch.get("kind") != "local_fn"
         ]
     elif effective_kind == "if":
         child_env = dict(env_types)
         node["thenBody"] = [
-            _normalize_stmt(ch, *recurse_args, child_env, field_types, global_prop_types)
+            _normalize_stmt(ch, *recurse_args, child_env, field_types, global_prop_types, protocol_impls)
             for ch in (stmt.get("then") or [])
-            if not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
+            if ch.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
         ]
         else_env = dict(env_types)
         node["elseBody"] = [
-            _normalize_stmt(ch, *recurse_args, else_env, field_types, global_prop_types)
+            _normalize_stmt(ch, *recurse_args, else_env, field_types, global_prop_types, protocol_impls)
             for ch in (stmt.get("else") or [])
-            if not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
+            if ch.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
         ]
     elif effective_kind == "switch":
         cases_out: list[dict[str, Any]] = []
@@ -889,35 +925,35 @@ def _normalize_stmt(
                     case_env[tok] = "Unknown"
                     case_defs.append({"name": tok, "type": "Unknown", "cat": cat})
             cbody = [
-                _normalize_stmt(ch, *recurse_args, case_env, field_types, global_prop_types)
+                _normalize_stmt(ch, *recurse_args, case_env, field_types, global_prop_types, protocol_impls)
                 for ch in raw_cbody
-                if not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
+                if ch.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
             ]
             cases_out.append({"label": label, "defs": case_defs, "body": cbody})
         node["cases"] = cases_out
     elif kind == "try":
         body_env = dict(env_types)
         node["body"] = [
-            _normalize_stmt(ch, *recurse_args, body_env, field_types, global_prop_types)
+            _normalize_stmt(ch, *recurse_args, body_env, field_types, global_prop_types, protocol_impls)
             for ch in (stmt.get("try") or [])
-            if not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
+            if ch.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
         ]
         catch_stmts: list[dict[str, Any]] = []
         for cblock in stmt.get("catches") or []:
             catch_env = dict(env_types)
             catch_env["error"] = "Error"
             catch_stmts.extend(
-                _normalize_stmt(ch, *recurse_args, catch_env, field_types, global_prop_types)
+                _normalize_stmt(ch, *recurse_args, catch_env, field_types, global_prop_types, protocol_impls)
                 for ch in cblock.get("body") or []
-                if not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
+                if ch.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
             )
         node["catchBody"] = catch_stmts
     elif effective_kind in ("for", "while", "task", "defer"):
         loop_env = dict(env_types)
         node["body"] = [
-            _normalize_stmt(ch, *recurse_args, loop_env, field_types, global_prop_types)
+            _normalize_stmt(ch, *recurse_args, loop_env, field_types, global_prop_types, protocol_impls)
             for ch in (stmt.get("body") or [])
-            if not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
+            if ch.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(src_map, int(ch.get("line") or 0)))
         ]
 
     return node
@@ -965,9 +1001,10 @@ def _batch_dump_swift_trees(
     dict[str, set[str]],
     dict[str, dict[str, str]],
     dict[str, set[str]],
+    dict[str, set[str]],
 ]:
     if not rel_paths:
-        return [], {}, {}, {}, {}
+        return [], {}, {}, {}, {}, {}
     # Partition into basename-unique batches so `swiftc -dump-parse` never fails on duplicate filenames across targets
     batches: list[list[str]] = []
     batch_names: list[set[str]] = []
@@ -1008,6 +1045,7 @@ def _batch_dump_swift_trees(
     state_fields: dict[str, set[str]] = {}
     field_types: dict[str, dict[str, str]] = {}
     global_prop_types: dict[str, set[str]] = {}
+    protocol_impls: dict[str, set[str]] = {}
 
     for rel, lines in chunks:
         full = root / rel
@@ -1018,6 +1056,10 @@ def _batch_dump_swift_trees(
         file_ir = _parse_single_file_ast(rel, lines, raw_text)
         for td in file_ir.types:
             type_roles[td.name] = classify_type_role(td)
+            for inh in td.inherits:
+                proto = inh.split("<", 1)[0].strip()
+                if proto and proto not in ("Sendable", "Equatable", "Hashable", "Codable", "Identifiable", "View"):
+                    protocol_impls.setdefault(proto, set()).add(td.name)
             sf = state_fields.setdefault(td.name, set())
             ft = field_types.setdefault(td.name, {})
             for prop in td.properties:
@@ -1027,12 +1069,17 @@ def _batch_dump_swift_trees(
                 if tm:
                     ft[prop.name] = tm.group(1)
                     global_prop_types.setdefault(prop.name, set()).add(tm.group(1))
+        for ext in file_ir.extensions:
+            for inh in ext.inherits:
+                proto = inh.split("<", 1)[0].strip()
+                if proto and proto not in ("Sendable", "Equatable", "Hashable", "Codable", "Identifiable", "View"):
+                    protocol_impls.setdefault(proto, set()).add(ext.target_name)
         tokens = _tokenize_sexpr(_balance_sexpr_by_indent(lines))
         if not tokens:
             continue
         sexpr = _parse_sexpr(tokens)
         trees.append((rel, full, raw_lines, sexpr))
-    return trees, type_roles, state_fields, field_types, global_prop_types
+    return trees, type_roles, state_fields, field_types, global_prop_types, protocol_impls
 
 
 def _discover_triggers(
@@ -1354,7 +1401,9 @@ def _parse_repo_functions(
     dict[str, dict[str, str]],
     dict[str, set[str]],
 ]:
-    swift_trees, type_roles, state_fields, field_types, global_prop_types = _batch_dump_swift_trees(root, swift_rel_paths)
+    swift_trees, type_roles, state_fields, field_types, global_prop_types, protocol_impls = _batch_dump_swift_trees(
+        root, swift_rel_paths
+    )
 
     known_swift: dict[str, str] = {}
     for _, _, _, sexpr_root in swift_trees:
@@ -1491,7 +1540,7 @@ def _parse_repo_functions(
     for fid, fn in raw_functions.items():
         if fn["lang"] != "swift":
             continue
-        target = _is_trivial_wrapper(fn, raw_functions, field_types, global_prop_types)
+        target = _is_trivial_wrapper(fn, raw_functions, field_types, global_prop_types, protocol_impls)
         if target and fid.startswith("global.") and fid.endswith("Reduce"):
             wrappers[fid] = target
 
@@ -1516,9 +1565,10 @@ def _parse_repo_functions(
                 env_types,
                 field_types,
                 global_prop_types,
+                protocol_impls,
             )
             for st in fn["body"]
-            if not _is_log_or_local_fn_stmt(_read_src_slice(fn["src"], int(st.get("line") or 0)))
+            if st.get("kind") != "local_fn" and not _is_log_or_local_fn_stmt(_read_src_slice(fn["src"], int(st.get("line") or 0)))
         ]
         if not norm_body:
             continue
