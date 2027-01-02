@@ -11,29 +11,29 @@ from urllib.parse import urljoin, urlparse
 from lxml import html
 
 from adapters.page_article import (
-    NEGATIVE,
+    PageIndex,
     article_root,
     block,
-    contains_prose,
-    holds_templates,
-    interactive_container,
+    code_block_text,
+    index_tree,
     is_heading_anchor,
-    is_hidden,
     is_tracker_iframe,
-    live_figure,
     main_content,
-    math_source,
     selector,
-    widget,
 )
 from markdown import CLOSING_PUNCTUATION, OPENING_PUNCTUATION, pipe_table, punctuation
 from package import asset_path
 
 _ASSET_EXTENSIONS = {".gif", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".mp4", ".webm", ".mov"}
+_XML_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _clean_source(source: str) -> str:
+    return _XML_CONTROL_CHARS.sub("", re.sub(r"^\s*<\?xml[^>]*\?>", "", source, count=1))
 
 
 def body_markdown(source: str, page_url: str) -> tuple[str, dict[str, str]]:
-    cleaned = re.sub(r"^\s*<\?xml[^>]*\?>", "", source, count=1)
+    cleaned = _clean_source(source)
     if not cleaned.strip():
         return "", {}
     document = html.fromstring(cleaned)
@@ -54,77 +54,74 @@ def body_markdown(source: str, page_url: str) -> tuple[str, dict[str, str]]:
     body = document.find(".//body")
     target = body if body is not None else document
     downloads: dict[str, str] = {}
-    return _flow(target, page_url, downloads), downloads
+    index = index_tree(target)
+    return _flow(target, page_url, downloads, index), downloads
 
 
 def article_markdown(source: str, page_url: str) -> tuple[str, dict[str, str]]:
-    document = html.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", source, count=1))
+    document = html.fromstring(_clean_source(source))
+    document = document.getroottree().getroot() if document.getroottree() is not None else document
     document.make_links_absolute(page_url, resolve_base_href=True, handle_failures="ignore")
     downloads: dict[str, str] = {}
     if found := main_content(document):
         root, title = found
-        text = _flow(root, page_url, downloads)
+        index = index_tree(root)
+        text = _flow(root, page_url, downloads, index)
         if title and not re.search(rf"^#+ {re.escape(title)}\s*$", text, re.MULTILINE):
             text = f"# {title}\n\n{text}" if text else f"# {title}"
         return text, downloads
-    text = _flow(article_root(document), page_url, downloads)
+    root = article_root(document)
+    index = index_tree(root)
+    text = _flow(root, page_url, downloads, index)
     title_node = document.find(".//h1")
     if title_node is not None:
-        title = " ".join(_inline(title_node, page_url, downloads).split())
+        title = " ".join(_inline(title_node, page_url, downloads, index).split())
         heading = f"# {title}"
         if title and heading not in text:
             text = f"{heading}\n\n{text}" if text else heading
     return text, downloads
 
 
-def _render(node, page_url: str, downloads: dict[str, str]) -> str:
+def _render(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
     if not isinstance(node.tag, str):
         return ""
-    math = math_source(node)
-    if math is not None:
-        source, display = math
-        return f"$$\n{source}\n$$" if display else f"${source}$"
-    if node.tag == "style" or node.get("type") == "text/front-matter":
+    role = index.role(node)
+    if role == "math":
+        found = index.math(node)
+        if found is not None:
+            source, display = found
+            return f"$$\n{source}\n$$" if display else f"${source}$"
+    if role == "drop":
         return ""
-    if node.tag in {"script", "template", "nav"} or is_hidden(node):
-        return ""
-    if holds_templates(node):
+    if role == "crop":
         return _crop(page_url, selector(node))
-    if node.tag == "iframe":
+    if role == "code":
+        return f"```\n{code_block_text(node)}\n```"
+    if role == "iframe":
         address = _absolute(page_url, node.get("src") or "")
         return "" if is_tracker_iframe(address) else _crop(address, None)
-    if live_figure(node):
-        return _crop(page_url, selector(node))
-    if interactive_container(node):
-        return _crop(page_url, selector(node))
-    if widget(node) and not contains_prose(node):
-        if NEGATIVE.search(f"{node.get('id') or ''} {node.get('class') or ''}"):
-            return ""
-        return _crop(page_url, selector(node))
-    if widget(node):
-        return "\n\n".join(_render(child, page_url, downloads) for child in node)
     tag = node.tag.lower()
     if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
-        title = _heading_inline(node, page_url, downloads)
+        title = _heading_inline(node, page_url, downloads, index)
         return f"{'#' * int(tag[1])} {title}" if title else ""
     if tag in {"ul", "ol"}:
-        return _list(node, ordered=tag == "ol", page_url=page_url, downloads=downloads)
+        return _list(node, ordered=tag == "ol", page_url=page_url, downloads=downloads, index=index)
     if tag == "blockquote":
-        return "\n".join(f"> {line}".rstrip() for line in _flow(node, page_url, downloads).splitlines())
+        return "\n".join(f"> {line}".rstrip() for line in _flow(node, page_url, downloads, index).splitlines())
     if tag == "pre":
         code = node.find("code")
         body = code.text_content() if code is not None else node.text_content()
         return f"```\n{body.rstrip()}\n```"
     if tag == "table":
-        return _table(node, page_url, downloads)
+        return _table(node, page_url, downloads, index)
     if tag == "img":
         return _image(node, page_url, downloads)
     if tag == "video":
         return _video(node, page_url, downloads)
-    return _flow(node, page_url, downloads)
+    return _flow(node, page_url, downloads, index)
 
 
-def _flow(node, page_url: str, downloads: dict[str, str]) -> str:
+def _flow(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
     """A container's content in document order. Its own text and inline children gather into paragraphs and
     block children stand between them, so text a site puts straight into a div reads like any <p>."""
     blocks: list[str] = []
@@ -141,11 +138,11 @@ def _flow(node, page_url: str, downloads: dict[str, str]) -> str:
         run.clear()
 
     for child in node:
-        if block(child):
+        if block(child) or index.role(child) == "crop":
             close_paragraph()
-            blocks.append(_render(child, page_url, downloads))
+            blocks.append(_render(child, page_url, downloads, index))
         else:
-            run.append(_piece(child, page_url, downloads))
+            run.append(_piece(child, page_url, downloads, index))
         run.append(child.tail or "")
     close_paragraph()
     return "\n\n".join(written for written in blocks if written.strip())
@@ -156,23 +153,23 @@ def _crop(page_url: str, css: str | None) -> str:
     return f"```reed-interactive\n{lines}\n```"
 
 
-def _list(node, ordered: bool, page_url: str, downloads: dict[str, str]) -> str:
+def _list(node, ordered: bool, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
     """An item's paragraphs and inner lists go on lines of their own, set in under its marker, so they stay apart
     and in the item. A blank line between them would end the list."""
-    items = [_flow(child, page_url, downloads) for child in node if child.tag == "li"]
+    items = [_flow(child, page_url, downloads, index) for child in node if child.tag == "li"]
     lines = []
-    for index, item in enumerate(filter(None, items), 1):
-        marker = f"{index}. " if ordered else "- "
+    for index_num, item in enumerate(filter(None, items), 1):
+        marker = f"{index_num}. " if ordered else "- "
         lines.append(marker + ("\n" + " " * len(marker)).join(line for line in item.splitlines() if line.strip()))
     return "\n".join(lines)
 
 
-def _table(node, page_url: str, downloads: dict[str, str]) -> str:
-    return pipe_table([_cells(row, page_url, downloads) for row in node.iter("tr")])
+def _table(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
+    return pipe_table([_cells(row, page_url, downloads, index) for row in node.iter("tr")])
 
 
-def _cells(row, page_url: str, downloads: dict[str, str]) -> list[str]:
-    return [_inline(cell, page_url, downloads).replace("|", "\\|") for cell in row if cell.tag in {"td", "th"}]
+def _cells(row, page_url: str, downloads: dict[str, str], index: PageIndex) -> list[str]:
+    return [_inline(cell, page_url, downloads, index).replace("|", "\\|") for cell in row if cell.tag in {"td", "th"}]
 
 
 def _image(node, page_url: str, downloads: dict[str, str]) -> str:
@@ -215,17 +212,17 @@ def _absolute(page_url: str, src: str) -> str:
     return urljoin(page_url, src)
 
 
-def _inline(node, page_url: str, downloads: dict[str, str]) -> str:
-    return _inline_spaced(node, page_url, downloads).strip()
+def _inline(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
+    return _inline_spaced(node, page_url, downloads, index).strip()
 
 
-def _heading_inline(node, page_url: str, downloads: dict[str, str]) -> str:
+def _heading_inline(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
     parts: list[str | _Emphasis] = [node.text or ""]
     for child in node:
         if is_heading_anchor(child):
             parts.append(child.tail or "")
             continue
-        piece = _piece(child, page_url, downloads)
+        piece = _piece(child, page_url, downloads, index)
         if (
             isinstance(piece, str)
             and piece.startswith("[")
@@ -239,10 +236,10 @@ def _heading_inline(node, page_url: str, downloads: dict[str, str]) -> str:
     return _joined(parts).strip()
 
 
-def _inline_spaced(node, page_url: str, downloads: dict[str, str]) -> str:
+def _inline_spaced(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str:
     parts = [node.text or ""]
     for child in node:
-        parts.append(_piece(child, page_url, downloads))
+        parts.append(_piece(child, page_url, downloads, index))
         parts.append(child.tail or "")
     return _joined(parts)
 
@@ -260,10 +257,10 @@ class _Emphasis:
     mark: str
 
 
-def _emphasis(node, mark: str, page_url: str, downloads: dict[str, str]) -> str | _Emphasis:
+def _emphasis(node, mark: str, page_url: str, downloads: dict[str, str], index: PageIndex) -> str | _Emphasis:
     """Bold inside bold, as `<b><strong>`, adds no marks of its own."""
     family = _BOLD_TAGS if node.tag in _BOLD_TAGS else _ITALIC_TAGS
-    text = _inline_spaced(node, page_url, downloads)
+    text = _inline_spaced(node, page_url, downloads, index)
     if any(outer.tag in family for outer in node.iterancestors()):
         return text
     return _Emphasis(text, mark)
@@ -350,27 +347,27 @@ def _code(text: str) -> str:
     return _wrapped(text, fence + pad, pad + fence)
 
 
-def _piece(node, page_url: str, downloads: dict[str, str]) -> str | _Emphasis:
+def _piece(node, page_url: str, downloads: dict[str, str], index: PageIndex) -> str | _Emphasis:
     """One inline element as Markdown, without the text that follows it."""
     if not isinstance(node.tag, str):
         return ""
-    math = math_source(node)
-    if math is not None:
-        source, display = math
+    found = index.math(node)
+    if found is not None:
+        source, display = found
         return f"$$\n{source}\n$$" if display else f"${source}$"
     if node.tag in {"style", "script", "button", "select", "textarea"}:
         return ""
     if node.tag in _ITALIC_TAGS:
-        return _emphasis(node, "*", page_url, downloads)
+        return _emphasis(node, "*", page_url, downloads, index)
     if node.tag in _BOLD_TAGS:
-        return _emphasis(node, "**", page_url, downloads)
+        return _emphasis(node, "**", page_url, downloads, index)
     if node.tag == "code":
         return _code(node.text_content())
     if node.tag == "a":
-        label = _inline_spaced(node, page_url, downloads)
+        label = _inline_spaced(node, page_url, downloads, index)
         return _wrapped(label, "[", f"]({_absolute(page_url, node.get('href') or '')})") if label.strip() else label
     if node.tag == "img":
         return _image(node, page_url, downloads)
     if node.tag == "br":
         return "\n"
-    return _inline_spaced(node, page_url, downloads)
+    return _inline_spaced(node, page_url, downloads, index)

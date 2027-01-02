@@ -2,7 +2,6 @@ import unittest
 
 from adapters.html_markdown import article_markdown
 
-
 PAGE = "https://example.com/post/"
 SAMPLE = """
 <html><body>
@@ -264,7 +263,7 @@ class RealFixtureRegressionTests(unittest.TestCase):
 
         return [
             block.splitlines()[1]
-            for block in re.findall(r"```reed-interactive\n(.*?)\n```", markdown, re.S)
+            for block in re.findall(r"```reed-interactive\n(.*?)\n```", markdown, re.DOTALL)
             if len(block.splitlines()) > 1
         ]
 
@@ -361,6 +360,107 @@ class RealFixtureRegressionTests(unittest.TestCase):
             normalize("**Title**```reed-interactive\nhttps://example.com/\n#fig\n```"),
             "**Title**\n\n```reed-interactive\nhttps://example.com/\n#fig\n```",
         )
+
+    def test_bottom_up_coalescing_merges_unnamed_sibling_canvases_and_controls(self):
+        from lxml import html
+
+        from adapters.page_article import index_tree
+
+        source = (
+            '<html><body><article><h1>Experiment</h1>'
+            '<p>Opening paragraph long enough to be kept as real article prose by trafilatura.</p>'
+            '<div class="mystery-box" id="exp-root">'
+            '<div class="row"><canvas aria-hidden="true"></canvas><canvas aria-hidden="true"></canvas></div>'
+            '<div class="bar"><button>A</button><button>B</button></div>'
+            '</div>'
+            '<p>Closing paragraph long enough to be kept as real article prose by trafilatura.</p>'
+            '</article></body></html>'
+        )
+        doc = html.fromstring(source)
+        idx = index_tree(doc)
+        root = doc.xpath('//*[@id="exp-root"]')[0]
+        self.assertEqual(idx.role(root), "crop")
+        root_stats = idx.stats(root)
+        assert root_stats is not None
+        self.assertTrue(root_stats.has_canvas)
+        self.assertTrue(root_stats.has_controls)
+
+        markdown, _ = article_markdown(source, PAGE)
+        crops = self._crops(markdown)
+        self.assertEqual(crops, ["#exp-root"])
+        self.assertIn("Opening paragraph", markdown)
+        self.assertIn("Closing paragraph", markdown)
+
+    def test_no_crop_root_is_ever_shadowed_by_a_dropped_ancestor(self):
+        from lxml import html
+
+        from adapters.page_article import index_tree
+
+        for fixture_name in ("webxtract.html", "theta.html", "blood.html"):
+            doc = html.fromstring(self._fixture(fixture_name))
+            idx = index_tree(doc)
+            for node in doc.iter():
+                if not isinstance(node.tag, str) or idx.role(node) != "crop":
+                    continue
+                for ancestor in node.iterancestors():
+                    self.assertNotEqual(
+                        idx.role(ancestor),
+                        "drop",
+                        f"{fixture_name}: crop {node.tag}#{node.get('id')} is shadowed by dropped {ancestor.tag}#{ancestor.get('id')}",
+                    )
+
+    def test_custom_div_code_lines_become_fenced_code_and_selectors_anchor_at_unique_id(self):
+        from lxml import html
+
+        from adapters.page_article import selector
+
+        source = (
+            '<html><body><article><h1>Code</h1>'
+            '<p>Opening paragraph long enough to be treated as real article prose by trafilatura.</p>'
+            '<div class="source-lines">'
+            '<span class="source-row"><code class="source-text">fn main() {</code></span>'
+            '<span class="source-row"><code class="source-text">    println!("hi");</code></span>'
+            '<span class="source-row"><code class="source-text">}</code></span>'
+            '</div>'
+            '<section id="demo-sec"><div><canvas></canvas></div></section>'
+            '<p>Closing paragraph long enough to be treated as real article prose by trafilatura.</p>'
+            '</article></body></html>'
+        )
+        markdown, _ = article_markdown(source, PAGE)
+        self.assertIn('```\nfn main() {\n    println!("hi");\n}\n```', markdown)
+        self.assertIn("#demo-sec", markdown)
+        self.assertNotIn("body:nth-of-type(1)", markdown)
+
+        doc = html.fromstring(source)
+        target = doc.xpath('//*[@id="demo-sec"]/div')[0]
+        self.assertEqual(selector(target), "#demo-sec > div:nth-of-type(1)")
+
+    def test_ssr_body_templates_front_matter_and_json_scripts_never_become_crops(self):
+        source = (
+            '<html><body>'
+            '<d-front-matter><script type="text/json">{"authors":["A"]}</script></d-front-matter>'
+            '<script type="application/ld+json">{"@type":"Article"}</script>'
+            '<template id="B:0"></template>'
+            '<main><h1>Real Title</h1>'
+            '<p>First substantial paragraph of article prose long enough for trafilatura to extract cleanly.</p>'
+            '<p>Second substantial paragraph of article prose explaining the topic in complete sentences.</p>'
+            '</main></body></html>'
+        )
+        markdown, _ = article_markdown(source, PAGE)
+        self.assertNotIn("reed-interactive", markdown)
+        self.assertIn("# Real Title", markdown)
+        self.assertIn("First substantial paragraph", markdown)
+
+    def test_malformed_leading_element_does_not_crash_main_content(self):
+        source = (
+            '<span class="stray"></span>'
+            '<html><body><article><h1>Recoverable</h1>'
+            '<p>Substantial paragraph of article prose long enough for trafilatura to extract cleanly.</p>'
+            '</article></body></html>'
+        )
+        markdown, _ = article_markdown(source, PAGE)
+        self.assertIn("Recoverable", markdown)
+        self.assertIn("Substantial paragraph", markdown)
 
 
 if __name__ == "__main__":

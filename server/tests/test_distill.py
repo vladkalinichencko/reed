@@ -7,9 +7,8 @@ from lxml import html
 
 from adapters.html_markdown import article_markdown
 from adapters.page_article import picture, selector
-from tests.test_article import imported_article
 from markdown import normalize
-
+from tests.test_article import imported_article
 
 PAGES = (
     (
@@ -28,10 +27,13 @@ PAGES = (
 
 
 def _select(document, selector: str):
-    if selector.startswith("#"):
-        return document.xpath(f'//*[@id="{selector[1:]}"]')
-    current = [document]
-    for part in selector.split(" > "):
+    parts = selector.split(" > ")
+    if parts[0].startswith("#"):
+        current = document.xpath(f'//*[@id="{parts[0][1:]}"]')
+        parts = parts[1:]
+    else:
+        current = [document]
+    for part in parts:
         tag, _, index = part.partition(":nth-of-type(")
         number = int(index[:-1])
         nxt = []

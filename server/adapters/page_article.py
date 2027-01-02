@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import copy
 import re
+from dataclasses import dataclass
 
 import trafilatura
 from lxml import etree, html
 
 PROSE = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "blockquote", "table", "pre"}
-_BLOCKS = PROSE | {"figure", "div", "section", "img", "video", "iframe"}
+_BLOCKS = PROSE | {"figure", "div", "section", "img", "video", "iframe", "canvas"}
 _SECTIONS = {"article", "main", "header", "footer", "aside", "nav"}
 _SCORE_TAGS = {"section", "h2", "h3", "h4", "h5", "h6", "p", "td", "pre"}
 _POSITIVE = re.compile(r"article|body|content|entry|main|page|post|text|blog|story", re.IGNORECASE)
@@ -65,13 +66,14 @@ def main_content(document):
     comments, related stories. Pictures it dropped go too, and so does a container left with nothing in it. The
     article is the smallest element holding everything kept, together with the figures, pictures and formulas
     beside it; what lies before or after them is page furniture. A page Trafilatura cannot read returns None."""
+    document = document.getroottree().getroot() if document.getroottree() is not None else document
     _drop_sign_ups(document)
     formulas = _formula_parts(document)
+    pre_index = index_tree(document)
     drawn = {
         node
-        for container in document.iter()
-        if isinstance(container.tag, str) and (live_figure(container) or interactive_container(container))
-        for node in container.iter()
+        for crop_root in pre_index.crop_roots
+        for node in crop_root.iter()
     }
     owners: dict = {}
     for node in document.iter():
@@ -120,11 +122,11 @@ def main_content(document):
         return None
     root = _common_ancestor(kept)
     while root.getparent() is not None and root.getparent().tag not in {"body", "html"} and any(
-        sibling is not root and (sibling in formulas or _closes_article(sibling)) for sibling in root.getparent()
+        sibling is not root and (sibling in formulas or _closes_article(sibling, pre_index)) for sibling in root.getparent()
     ):
         root = root.getparent()
     told = [owner for owner in owners if not _furniture(owner) and not _aside(owner, root)]
-    _trim_edges(root, kept + told, formulas)
+    _trim_edges(root, kept + told, formulas, pre_index)
     if heading is not None and (heading is root or root in heading.iterancestors()):
         _open_at(root, heading)
         return root, None
@@ -279,12 +281,12 @@ def _aside(node, root) -> bool:
     return False
 
 
-def _trim_edges(root, kept, formulas) -> None:
+def _trim_edges(root, kept, formulas, pre_index: PageIndex | None = None) -> None:
     """Drops what lies before the first kept element and after the last. A formula, a picture, a video or a live
     figure owns no text for Trafilatura to keep, so one of them inside the article can open or end it as well."""
     order = {node: index for index, node in enumerate(root.iter())}
     closing = [node for node in kept if node in order]
-    closing += [node for node in order if node in formulas or _closes_article(node)]
+    closing += [node for node in order if node in formulas or _closes_article(node, pre_index)]
     first = min(order[node] for node in closing)
     end = max(order[inner] for node in closing for inner in node.iter())
     holders = {root} | {ancestor for node in closing for ancestor in node.iterancestors()}
@@ -298,11 +300,15 @@ def _trim_edges(root, kept, formulas) -> None:
             node.drop_tree()
 
 
-def _closes_article(node) -> bool:
+def _closes_article(node, pre_index: PageIndex | None = None) -> bool:
     """Content without text: media, a figure, an interactive container, or a mount a script draws into."""
     if not isinstance(node.tag, str):
         return False
-    if node.tag in _MEDIA or node.tag == "figure" or interactive_container(node):
+    if node.tag in _MEDIA or node.tag == "figure":
+        return True
+    if pre_index is not None and pre_index.role(node) == "crop":
+        return True
+    if interactive_container(node):
         return True
     if node.tag in {"div", "svg"} and node.get("id") and not "".join(node.itertext()).strip():
         return _is_widget_mount(node)
@@ -370,7 +376,10 @@ def block(node) -> bool:
 
 def holds_templates(node) -> bool:
     """A widget whose states wait in <template> elements next to its controls: the page shows one at a time,
-    so it is read in the page and not as all of them at once."""
+    so it is read in the page and not as all of them at once. Boundary tags (such as <body> with Next.js SSR
+    streaming <template> markers) and front-matter tags are never template widgets."""
+    if not isinstance(node.tag, str) or node.tag in _BOUNDARY_TAGS or node.tag in _FRONT_MATTER_TAGS:
+        return False
     children = [child for child in node if isinstance(child.tag, str)]
     return any(map(_inert, children)) and not all(map(_inert, children))
 
@@ -545,14 +554,35 @@ def contains_prose(node) -> bool:
     return any(isinstance(child.tag, str) and child.tag in PROSE for child in node.iter() if child is not node)
 
 
+_VALID_ID = re.compile(r"^[A-Za-z_][\w-]*$")
+
+
+def _is_unique_id(node, identifier: str) -> bool:
+    if not _VALID_ID.match(identifier):
+        return False
+    tree = node.getroottree()
+    if tree is None:
+        return True
+    root = tree.getroot()
+    if root is None:
+        return True
+    return len(root.xpath(f'//*[@id="{identifier}"]')) == 1
+
+
 def selector(node) -> str:
-    """A CSS selector that finds the element in the live page: its id, or its path of tags from the body."""
+    """A CSS selector that finds the element in the live page: its own id, or the shortest path of tags
+    anchored at the nearest unique ancestor id (falling back to body when none exists)."""
     identifier = node.get("id") or ""
-    if re.fullmatch(r"[A-Za-z_][\w-]*", identifier):
+    if _VALID_ID.match(identifier):
         return f"#{identifier}"
     parts: list[str] = []
     current = node
     while isinstance(getattr(current, "tag", None), str) and current.tag != "html":
+        if current is not node:
+            anc_id = current.get("id") or ""
+            if anc_id and _is_unique_id(current, anc_id):
+                parts.append(f"#{anc_id}")
+                break
         parent = current.getparent()
         if parent is None:
             parts.append(current.tag)
@@ -618,3 +648,410 @@ def _displayed(node) -> bool:
 def _tex(node) -> str:
     found = _annotations(node)
     return found[0].text.strip() if found else ""
+
+
+_PROSE_EXCLUDED = {"details", "script", "style", "template", "button", "select", "option", "textarea", "svg"}
+_CONTROL_SELECTOR_TAGS = {"select", "form"}
+_CONTROL_ROLES = {"tablist", "group"}
+_CONTROL_INPUT_TYPES = {"radio", "range", "url"}
+_FRONT_MATTER_TAGS = {"d-front-matter", "dt-front-matter", "d-bibliography", "dt-bibliography"}
+_DATA_SCRIPT_TYPES = {"application/json", "application/ld+json", "text/json", "text/front-matter", "text/bibtex"}
+_SKIP_RENDER_TAGS = {"script", "template", "nav", "style", "head"} | _FRONT_MATTER_TAGS
+_BOUNDARY_TAGS = {"article", "main", "body", "html", "head", "header", "footer", "nav", "aside", "figure"}
+
+
+@dataclass(frozen=True)
+class NodeStats:
+    prose_words: int
+    total_words: int
+    link_words: int
+    button_count: int
+    has_control_tag: bool
+    has_canvas: bool
+    has_active_widget: bool
+    has_real_image: bool
+    has_plot_mount: bool
+    has_prose_descendant: bool
+    has_section_heading: bool
+    has_figure_descendant: bool
+    has_iframe_descendant: bool
+    has_table_descendant: bool
+    has_pre_descendant: bool
+    has_direct_blockquote: bool
+
+    @property
+    def has_controls(self) -> bool:
+        return self.has_control_tag or self.button_count >= 2
+
+
+class PageIndex:
+    def __init__(self, stats: dict, widget_roots: set, math_nodes: dict, roles: dict):
+        self._stats = stats
+        self._widget_roots = widget_roots
+        self._math_nodes = math_nodes
+        self._roles = roles
+
+    @property
+    def crop_roots(self) -> set:
+        return self._widget_roots
+
+    def stats(self, node) -> NodeStats | None:
+        return self._stats.get(node)
+
+    def math(self, node) -> tuple[str, bool] | None:
+        return self._math_nodes.get(node)
+
+    def is_widget_root(self, node) -> bool:
+        return node in self._widget_roots
+
+    def role(self, node) -> str:
+        return self._roles.get(node, "content")
+
+
+def _own_control_tag(node) -> bool:
+    if node.tag in _CONTROL_SELECTOR_TAGS:
+        return True
+    if (node.get("role") or "").lower() in _CONTROL_ROLES:
+        return True
+    return node.tag == "input" and (node.get("type") or "").lower() in _CONTROL_INPUT_TYPES
+
+
+def _is_named_empty_mount(node) -> bool:
+    if node.tag not in {"div", "svg"} or len(node) > 0:
+        return False
+    if node.tag == "svg" and _is_icon_size(node):
+        return False
+    if "".join(node.itertext()).strip():
+        return False
+    name = f"{node.get('id') or ''} {node.get('class') or ''}"
+    return bool(_MOUNT_HINT.search(name) and not _EMPTY_STUB.search(name) and not NEGATIVE.search(name))
+
+
+def _is_chart_box(node, node_stats: NodeStats, *, allow_empty_stub: bool = False) -> bool:
+    if node.tag not in {"div", "section"} or is_hidden(node):
+        return False
+    name = f"{node.get('id') or ''} {node.get('class') or ''}"
+    if not _CHART_CONTAINER.search(name) or NEGATIVE.search(name):
+        return False
+    if not allow_empty_stub and _EMPTY_STUB.search(name) and not node_stats.has_plot_mount:
+        return False
+    if _PROSE_WRAPPER.search(name) and not node_stats.has_plot_mount:
+        return False
+    if node_stats.has_real_image and not node_stats.has_active_widget and not node_stats.has_controls and not node_stats.has_plot_mount:
+        return False
+    return node_stats.prose_words <= 180
+
+
+def _can_coalesce_into(parent, parent_stats: NodeStats, *, css_hidden: bool = False) -> bool:
+    if parent.tag not in {"div", "section"} or css_hidden:
+        return False
+    name = f"{parent.get('id') or ''} {parent.get('class') or ''}"
+    if NEGATIVE.search(name):
+        return False
+    if parent_stats.has_figure_descendant or parent_stats.has_iframe_descendant:
+        return False
+    if _is_chart_box(parent, parent_stats):
+        return parent_stats.has_plot_mount or parent_stats.has_controls or parent_stats.has_canvas
+    if parent_stats.has_section_heading:
+        return False
+    if parent_stats.has_real_image and not parent_stats.has_active_widget:
+        return False
+    if parent_stats.has_table_descendant or parent_stats.has_pre_descendant or parent_stats.has_direct_blockquote:
+        return False
+    if parent_stats.has_controls:
+        return parent_stats.prose_words <= 45
+    return not parent_stats.has_prose_descendant and parent_stats.prose_words <= 60
+
+
+def _has_control_ancestor(node, stats: dict) -> bool:
+    for ancestor in node.iterancestors():
+        if not isinstance(ancestor.tag, str) or ancestor.tag in {"body", "html", "main", "article"}:
+            break
+        if ancestor.tag == "figure":
+            return True
+        ancestor_stats = stats.get(ancestor)
+        if ancestor_stats is not None and ancestor_stats.has_controls:
+            return True
+    return False
+
+
+def _is_code_lines_block(node, node_stats: NodeStats) -> bool:
+    """A syntax-highlighted code block built from a div of code-line elements rather than <pre><code>."""
+    if node.tag != "div":
+        return False
+    if (
+        node_stats.has_prose_descendant
+        or node_stats.has_real_image
+        or node_stats.has_canvas
+        or node_stats.has_iframe_descendant
+        or node_stats.has_figure_descendant
+        or node_stats.has_active_widget
+        or node_stats.has_controls
+    ):
+        return False
+    children = [child for child in node if isinstance(child.tag, str)]
+    if len(children) < 2:
+        return False
+    if (node.text or "").strip():
+        return False
+    code_rows = 0
+    nonempty_lines = 0
+    for child in children:
+        if (child.tail or "").strip():
+            return False
+        full_text = "".join(child.itertext())
+        if child.tag == "code":
+            code_rows += 1
+            if full_text.strip():
+                nonempty_lines += 1
+            continue
+        inner_codes = [inner for inner in child.iter("code")]
+        if len(inner_codes) != 1:
+            return False
+        code_text = "".join(inner_codes[0].itertext())
+        if code_text.strip() != full_text.strip():
+            return False
+        code_rows += 1
+        if full_text.strip():
+            nonempty_lines += 1
+    return code_rows >= 2 and nonempty_lines >= 2
+
+
+def code_block_text(node) -> str:
+    """Extracts line-by-line text from a custom div-of-code-rows block."""
+    lines: list[str] = []
+    for child in node:
+        if not isinstance(child.tag, str):
+            continue
+        lines.append(child.text_content().rstrip("\n"))
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+def index_tree(root) -> PageIndex:
+    """Single bottom-up post-order pass that computes structural stats, coalesces interactive widget
+    seeds up to their enclosing owner container, and assigns each node one rendering role."""
+    order: list = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        if not isinstance(current.tag, str):
+            continue
+        order.append(current)
+        stack.extend(child for child in reversed(current) if isinstance(child.tag, str))
+
+    stats: dict = {}
+    math_nodes: dict = {}
+    hidden_nodes: set = set()
+    css_hidden_nodes: set = set()
+    in_excluded: set = set()
+    in_link: set = set()
+
+    for node in order:
+        parent = node.getparent()
+        style = node.get("style") or ""
+        node_css_hidden = node is not root and (
+            parent in css_hidden_nodes
+            or node.get("hidden") is not None
+            or bool(style and _HIDDEN_STYLE.search(style))
+            or (
+                node.tag == "iframe"
+                and any(size in {"0", "1"} for size in ((node.get("width") or "").strip(), (node.get("height") or "").strip()))
+            )
+        )
+        if node_css_hidden:
+            css_hidden_nodes.add(node)
+        if node is not root and (parent in hidden_nodes or is_hidden(node)):
+            hidden_nodes.add(node)
+        if parent in in_excluded or node.tag in _PROSE_EXCLUDED:
+            in_excluded.add(node)
+        if parent in in_link or node.tag == "a":
+            in_link.add(node)
+        found_math = math_source(node)
+        if found_math is not None:
+            math_nodes[node] = found_math
+
+    for node in reversed(order):
+        node_hidden = node in hidden_nodes
+        node_css_hidden = node in css_hidden_nodes
+        node_math = node in math_nodes
+        child_stats = [stats[child] for child in node if child in stats]
+
+        own_prose = 0
+        own_total = 0
+        own_link = 0
+        if not node_hidden and not node_math:
+            text_words = len((node.text or "").split())
+            own_total += text_words
+            if node not in in_excluded:
+                own_prose += text_words
+            if node in in_link:
+                own_link += text_words
+            for child in node:
+                tail_words = len((child.tail or "").split())
+                if not tail_words:
+                    continue
+                own_total += tail_words
+                if node not in in_excluded:
+                    own_prose += tail_words
+                if node in in_link:
+                    own_link += tail_words
+
+        child_has_plot_mount = any(item.has_plot_mount for item in child_stats)
+        has_canvas = (not node_css_hidden and not node_math and node.tag == "canvas") or any(item.has_canvas for item in child_stats)
+        has_active = (
+            (not node_css_hidden and not node_math and node.tag in {"canvas", "script", "template"})
+            or any(item.has_active_widget for item in child_stats)
+        )
+        has_real_image = (not node_hidden and _is_real_image(node)) or any(item.has_real_image for item in child_stats)
+        has_plot_mount = has_canvas or child_has_plot_mount or (
+            not node_hidden and not node_math and any(_is_named_empty_mount(child) for child in node if isinstance(child.tag, str))
+        )
+        has_button = (not node_hidden and node.tag == "button")
+        has_control_tag = (not node_hidden and _own_control_tag(node)) or any(item.has_control_tag for item in child_stats)
+        has_prose_desc = any((child.tag in PROSE) or stats[child].has_prose_descendant for child in node if child in stats)
+        has_section_heading = (not node_hidden and node.tag in {"h1", "h2"}) or any(item.has_section_heading for item in child_stats)
+        has_figure_desc = any((child.tag == "figure") or stats[child].has_figure_descendant for child in node if child in stats)
+        has_iframe_desc = any((child.tag == "iframe") or stats[child].has_iframe_descendant for child in node if child in stats)
+        has_table_desc = any((child.tag == "table") or stats[child].has_table_descendant for child in node if child in stats)
+        has_pre_desc = any((child.tag == "pre") or stats[child].has_pre_descendant for child in node if child in stats)
+        has_direct_blockquote = any(child.tag == "blockquote" for child in node if isinstance(child.tag, str))
+
+        stats[node] = NodeStats(
+            prose_words=own_prose + sum(item.prose_words for item in child_stats),
+            total_words=own_total + sum(item.total_words for item in child_stats),
+            link_words=own_link + sum(item.link_words for item in child_stats),
+            button_count=(1 if has_button else 0) + sum(item.button_count for item in child_stats),
+            has_control_tag=has_control_tag,
+            has_canvas=has_canvas,
+            has_active_widget=has_active,
+            has_real_image=has_real_image,
+            has_plot_mount=has_plot_mount,
+            has_prose_descendant=has_prose_desc,
+            has_section_heading=has_section_heading,
+            has_figure_descendant=has_figure_desc,
+            has_iframe_descendant=has_iframe_desc,
+            has_table_descendant=has_table_desc,
+            has_pre_descendant=has_pre_desc,
+            has_direct_blockquote=has_direct_blockquote,
+        )
+
+    hard_boundaries: set = set()
+    seeds: list = []
+    for node in order:
+        if node in css_hidden_nodes or node in math_nodes:
+            continue
+        if node in hidden_nodes and node.tag != "canvas":
+            continue
+        node_stats = stats[node]
+        if holds_templates(node):
+            hard_boundaries.add(node)
+            continue
+        if node.tag == "figure":
+            is_pic = node_stats.has_real_image and not node_stats.has_active_widget
+            if (
+                not is_pic
+                and not node_stats.has_iframe_descendant
+                and not node_stats.has_direct_blockquote
+                and not node_stats.has_pre_descendant
+                and not node_stats.has_table_descendant
+            ):
+                hard_boundaries.add(node)
+            continue
+        if _is_chart_box(node, node_stats) and (node_stats.has_plot_mount or node_stats.has_controls):
+            seeds.append(node)
+            continue
+        if node.tag == "canvas":
+            seeds.append(node)
+            continue
+        if node.tag == "svg" and node.get("id") and not _is_icon_size(node) and not "".join(node.itertext()).strip():
+            name = f"{node.get('id') or ''} {node.get('class') or ''}"
+            if not NEGATIVE.search(name) and not _EMPTY_STUB.search(name) and (_MOUNT_HINT.search(name) or _has_control_ancestor(node, stats)):
+                seeds.append(node)
+            continue
+        if node.tag == "div" and len(node) == 0 and node.get("id") and not (node.text or "").strip():
+            name = f"{node.get('id') or ''} {node.get('class') or ''}"
+            if not NEGATIVE.search(name) and not _EMPTY_STUB.search(name) and (_MOUNT_HINT.search(name) or _has_control_ancestor(node, stats)):
+                seeds.append(node)
+            continue
+        if node.tag == "script" and node.getparent() is not None:
+            script_type = (node.get("type") or "").split(";", 1)[0].strip().lower()
+            if script_type in _DATA_SCRIPT_TYPES:
+                continue
+            parent = node.getparent()
+            if (
+                parent in stats
+                and parent.tag not in _BOUNDARY_TAGS
+                and parent.tag not in _FRONT_MATTER_TAGS
+                and not stats[parent].has_prose_descendant
+                and not stats[parent].has_real_image
+            ):
+                seeds.append(parent)
+
+    widget_roots: set = set(hard_boundaries)
+    for seed in seeds:
+        ancestors = list(seed.iterancestors())
+        if any(ancestor in hard_boundaries for ancestor in ancestors):
+            continue
+        current = seed
+        while True:
+            parent = current.getparent()
+            if parent is None or parent is root or parent not in stats:
+                break
+            if parent.tag in _BOUNDARY_TAGS or parent in hard_boundaries:
+                break
+            if not _can_coalesce_into(parent, stats[parent], css_hidden=parent in css_hidden_nodes):
+                break
+            current = parent
+        if current is seed:
+            name = f"{current.get('id') or ''} {current.get('class') or ''}"
+            if NEGATIVE.search(name):
+                continue
+        if current.getparent() is not None and current.tag == "div" and not " ".join(current.text_content().split()):
+            parent = current.getparent()
+            parent_stats = stats.get(parent)
+            if parent_stats is not None and parent_stats.has_real_image and not parent_stats.has_active_widget:
+                continue
+        widget_roots.add(current)
+
+    pruned_roots = {
+        node
+        for node in widget_roots
+        if not any(ancestor in widget_roots for ancestor in node.iterancestors())
+    }
+    code_candidates = {
+        node
+        for node in order
+        if node not in math_nodes
+        and node not in css_hidden_nodes
+        and node not in hidden_nodes
+        and node not in pruned_roots
+        and not any(ancestor in pruned_roots for ancestor in node.iterancestors())
+        and _is_code_lines_block(node, stats[node])
+    }
+    pruned_code = {
+        node
+        for node in code_candidates
+        if not any(ancestor in code_candidates for ancestor in node.iterancestors())
+    }
+
+    roles: dict = {}
+    crop_ancestors = {ancestor for node in pruned_roots for ancestor in node.iterancestors()}
+    for node in order:
+        if node in math_nodes:
+            roles[node] = "math"
+        elif node.get("type") == "text/front-matter" or node.tag in _SKIP_RENDER_TAGS or node in css_hidden_nodes:
+            roles[node] = "drop"
+        elif node in pruned_roots:
+            roles[node] = "crop"
+        elif node in pruned_code:
+            roles[node] = "code"
+        elif node in hidden_nodes and node not in crop_ancestors:
+            roles[node] = "drop"
+        elif node.tag == "iframe":
+            roles[node] = "iframe"
+        else:
+            roles[node] = "content"
+
+    return PageIndex(stats=stats, widget_roots=pruned_roots, math_nodes=math_nodes, roles=roles)
