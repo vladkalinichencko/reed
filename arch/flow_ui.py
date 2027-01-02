@@ -501,13 +501,13 @@ const PALETTE = MODEL.palette;
 const ROW_H = 44;
 const BAR_H = 30;
 const INDENT_W = 16;
-const LANE_STEP = 11;
-const COL_GAP = 54;
-const RIBBON_STEP = 8;
+const LANE_STEP = 14;
+const COL_GAP = 56;
+const RIBBON_STEP = 9;
 const PROC_PAD_X = 24;
-const PROC_HEAD_H = 54;
-const PROC_GAP_Y = 76;
-const HIGHWAY_W = 168;
+const PROC_HEAD_H = 58;
+const PROC_GAP_Y = 88;
+const HIGHWAY_W = 176;
 const WORLD_PAD = 76;
 
 const LOD_ZOOM = { 1: 0.36, 2: 0.66, 3: 1.05, 4: 1.72 };
@@ -528,6 +528,7 @@ const STATE = {
   changeCursor: 0,
   expandedByLevel: new Map(),
   procBoxes: new Map(),
+  procPorts: new Map(),
   busEls: [],
   procEls: new Map(),
 };
@@ -968,6 +969,7 @@ function render() {
   const svg = document.getElementById("scene");
   svg.innerHTML = "";
   STATE.procBoxes.clear();
+  STATE.procPorts.clear();
   STATE.procEls.clear();
   STATE.busEls = [];
 
@@ -1223,10 +1225,16 @@ function renderProcessOnCanvas(m, box, parentG) {
   }
   assignRibbonAnchors(rootBlock);
 
+  // Record exact real entry-wire terminal & per-row exit ports for ZERO-DISCONNECT System Buses!
+  const entryWire = rootBlock.wires.paramWires[0] || rootBlock.wires.list.find(w => w.hasEntry) || null;
+  const realEntryX = entryWire ? snap(absCols[0].wireX0 + entryWire.lane * LANE_STEP) : snap(absCols[0].barX0);
+  const realEntryY = entryWire ? snap(rowY(0) - 12) : snap(rowY(0) + BAR_H / 2);
+  const callPorts = [];
+
   for (let c = 0; c < colBlocks.length; c++) {
     const cm = absCols[c];
     for (const blk of colBlocks[c]) {
-      renderBlock(blk, cm, absCols, rowY, tapYByBlock.get(blk) || new Map(), paramEntryYByBlock, halo, {
+      const blockRightMap = renderBlock(blk, cm, absCols, rowY, tapYByBlock.get(blk) || new Map(), paramEntryYByBlock, halo, {
         layerBrackets,
         layerBars,
         layerWireHalos,
@@ -1234,8 +1242,31 @@ function renderProcessOnCanvas(m, box, parentG) {
         layerWires,
         layerHeaders,
       });
+      if (c === 0) {
+        for (const r of blk.rows) {
+          if (!r.stmt) continue;
+          const rxEnd = blockRightMap.get(r.row);
+          if (rxEnd !== undefined) {
+            callPorts.push({
+              x: rxEnd,
+              y: snap(rowY(r.row) + BAR_H / 2),
+              op: (r.stmt.op || "").toLowerCase(),
+              src: (r.stmt.src || "").toLowerCase(),
+              calls: (r.stmt.calls || []).map(x => x.id),
+            });
+          }
+        }
+      }
     }
   }
+
+  STATE.procPorts.set(proc.id, {
+    entryX: realEntryX,
+    entryY: realEntryY,
+    firstBarX: absCols[0].barX0,
+    firstBarY: snap(rowY(0) + BAR_H / 2),
+    callPorts,
+  });
 
   // LEVEL 1 ORBIT TITLE — bold, scale-friendly architectural headline clamped cleanly inside process width!
   const orbitG = el("g", { class: "orbit-chrome" });
@@ -1379,22 +1410,24 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     layers.layerHeaders.appendChild(hdr);
   }
 
-  // Sculptural single-path C-brackets (zero nested boxes!)
+  // Sleek open-sided sculptural C-tracks (compact header pill + slim 4.5px rounded spine!)
   for (const b of blk.brackets) {
     const bx = cm.barX0 + b.depth * INDENT_W;
     const by = rowY(b.startRow);
-    const bh = (b.endRow - b.startRow) * ROW_H + BAR_H + 8;
-    const bw = Math.max(110, cm.barW - b.depth * INDENT_W);
+    const bh = (b.endRow - b.startRow) * ROW_H + BAR_H + 6;
+    const maxBw = Math.max(110, cm.barW - b.depth * INDENT_W);
+    const headOp = trunc((b.stmt && b.stmt.op) || b.kind, 28);
+    const bw = Math.min(maxBw, Math.max(92, Math.ceil(headOp.length * 7.6 + 34)));
     const cFill =
       b.kind === "for" || b.kind === "while" ? cssVar("--c-loop") :
       b.kind === "switch" ? cssVar("--c-switch") :
       b.kind === "do" ? cssVar("--c-do") :
       cssVar("--c-if");
 
-    const spineW = 6;
-    const footH = 6;
-    const footW = Math.min(68, bw * 0.34);
-    const r = 6;
+    const spineW = 4.5;
+    const footH = 4.5;
+    const footW = Math.min(44, bw * 0.34);
+    const r = 7;
     const pathD = [
       `M ${bx + r} ${by}`,
       `L ${bx + bw - r} ${by}`,
@@ -1406,8 +1439,8 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       `L ${bx + spineW} ${by + bh - footH - 4}`,
       `Q ${bx + spineW} ${by + bh - footH} ${bx + spineW + 4} ${by + bh - footH}`,
       `L ${bx + footW} ${by + bh - footH}`,
-      `Q ${bx + footW + 3} ${by + bh - footH} ${bx + footW + 3} ${by + bh - footH / 2}`,
-      `Q ${bx + footW + 3} ${by + bh} ${bx + footW} ${by + bh}`,
+      `Q ${bx + footW + 2.5} ${by + bh - footH} ${bx + footW + 2.5} ${by + bh - footH / 2}`,
+      `Q ${bx + footW + 2.5} ${by + bh} ${bx + footW} ${by + bh}`,
       `L ${bx + r} ${by + bh}`,
       `Q ${bx} ${by + bh} ${bx} ${by + bh - r}`,
       `L ${bx} ${by + r}`,
@@ -1421,8 +1454,9 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     layers.layerBrackets.appendChild(el("path", { d: pathD, fill: cFill, class: bCls || null }));
   }
 
-  // Flat matte statement bars + INLINE WIRE CAPSULES + EXPLICIT WORLD SINKS!
+  // COMPACT WIRE-FIRST STATIONS + INLINE WIRE CAPSULES + EXPLICIT WORLD SINKS!
   const capsuleRows = new Set();
+  const rowRightX = new Map();
   for (const r of blk.rows) {
     const st = r.stmt;
     const rx = cm.barX0 + r.depth * INDENT_W;
@@ -1448,9 +1482,9 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       layers.layerBars.appendChild(tEl);
       const tw = tEl.getComputedTextLength() || (trunc(lbl, 34).length * 6.4);
       layers.layerBars.appendChild(el("line", {
-        x1: rx + tw + 12,
+        x1: rx + tw + 10,
         y1: ly,
-        x2: rx + rw,
+        x2: rx + Math.min(rw, tw + 74),
         y2: ly,
         stroke: accent,
         "stroke-opacity": 0.24,
@@ -1470,14 +1504,15 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     const isAsync = st && (st.effect === "async" || st.effect === "io");
     const isState = st && st.effect === "state";
     const isWireOp = Boolean(!isHead && st && st.isWireOp && st.mutates && st.mutates.length === 1);
-    const guardChuteW = isGuard ? 46 : 0;
-    const mainBarW = rw - guardChuteW;
+    const guardChuteW = isGuard ? 44 : 0;
+    const maxMainW = rw - guardChuteW;
 
     if (isWireOp) {
       capsuleRows.add(r.row);
       const mutCol = colorOf(st.mutates[0].cat);
       const opText = trunc(st.op || "set", 26);
-      const capW = Math.min(mainBarW, Math.max(76, opText.length * 7.2 + 28));
+      const capW = Math.min(maxMainW, Math.max(66, Math.ceil(opText.length * 7.4 + 26)));
+      rowRightX.set(r.row, rx + capW);
       barG.appendChild(el("rect", {
         x: rx,
         y: ry + 2,
@@ -1486,8 +1521,8 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
         rx: (BAR_H - 4) / 2,
         fill: cssVar("--surface-2"),
         stroke: mutCol,
-        "stroke-opacity": 0.65,
-        "stroke-width": 1.35,
+        "stroke-opacity": 0.72,
+        "stroke-width": 1.45,
       }));
       barG.appendChild(el("text", {
         x: rx + 13,
@@ -1506,12 +1541,19 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
           "font-size": 7.1,
           fill: cssVar("--ink-2"),
           class: "bar-src",
-        }, trunc(st.src, Math.max(20, Math.floor((capW - 22) / 4.4)))));
+        }, trunc(st.src, Math.max(16, Math.floor((capW - 20) / 4.4)))));
         attachTooltip(barG, `L${st.line} · ${st.src}`);
       }
       layers.layerBars.appendChild(barG);
       continue;
     }
+
+    const opText = trunc((st && st.op) || "", 28);
+    const hasSinkIcon = Boolean(!isHead && st && st.sink && !(r.childBlock && st.sink === "network"));
+    const iconPad = (hasSinkIcon ? 20 : 0) + (hasExpandableCall ? 18 : 0);
+    const minStationW = isGuard ? 56 : (isHead ? 92 : 76);
+    const stationW = Math.min(maxMainW, Math.max(minStationW, Math.ceil(opText.length * 7.5 + 26 + iconPad)));
+    rowRightX.set(r.row, rx + stationW + guardChuteW);
 
     if (!isHead) {
       const fill = isGuard || isExit
@@ -1520,9 +1562,9 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       barG.appendChild(el("rect", {
         x: rx,
         y: ry,
-        width: mainBarW,
+        width: stationW,
         height: BAR_H,
-        rx: 6,
+        rx: 8,
         fill,
       }));
     }
@@ -1536,7 +1578,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       "font-weight": isHead ? 600 : 500,
       fill: textFill,
       class: "bar-op",
-    }, trunc(st.op || "", 24)));
+    }, opText));
 
     if (st && st.src) {
       barG.appendChild(el("text", {
@@ -1546,24 +1588,24 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
         "font-size": 7.4,
         fill: isHead ? "rgba(248,250,252,0.72)" : cssVar("--ink-2"),
         class: "bar-src",
-      }, trunc(st.src, Math.max(22, Math.floor((mainBarW - 36) / 4.6)))));
+      }, trunc(st.src, Math.max(16, Math.floor((stationW - 22 - iconPad) / 4.5)))));
       attachTooltip(barG, `L${st.line} · ${st.src}`);
     }
 
-    // Explicit world-exit sink icon on right side of effect/exit bars
-    if (!isHead && st && st.sink && !(r.childBlock && st.sink === "network")) {
-      const sinkX = rx + mainBarW - (hasExpandableCall ? 24 : 13);
+    // Explicit world-exit sink icon neatly tucked on right edge of compact station
+    if (hasSinkIcon) {
+      const sinkX = rx + stationW - (hasExpandableCall ? 24 : 13);
       const sg = renderSinkGlyph(st.sink, sinkX, ry + BAR_H / 2);
       if (sg) barG.appendChild(sg);
     }
 
     if (isGuard) {
       const cg = el("g", { class: "guard-chute" });
-      const cx0 = rx + mainBarW;
+      const cx0 = rx + stationW;
       const cy = snap(ry + BAR_H / 2);
       const errCol = colorOf("error");
-      cg.appendChild(el("line", { x1: cx0, y1: cy, x2: cx0 + 10, y2: cy, stroke: errCol, "stroke-width": 1.6 }));
-      cg.appendChild(el("rect", { x: cx0 + 10, y: ry + 4, width: guardChuteW - 10, height: BAR_H - 8, rx: 9, fill: cssVar("--bar-exit"), stroke: errCol, "stroke-width": 1 }));
+      cg.appendChild(el("line", { x1: cx0, y1: cy, x2: cx0 + 10, y2: cy, stroke: errCol, "stroke-width": 1.8 }));
+      cg.appendChild(el("rect", { x: cx0 + 10, y: ry + 4, width: guardChuteW - 10, height: BAR_H - 8, rx: 11, fill: cssVar("--bar-exit"), stroke: errCol, "stroke-width": 1.15 }));
       cg.appendChild(el("text", {
         x: cx0 + 10 + (guardChuteW - 10) / 2,
         y: ry + BAR_H / 2 + 3.4,
@@ -1578,7 +1620,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
 
     if (hasExpandableCall) {
       barG.appendChild(el("text", {
-        x: rx + mainBarW - 10,
+        x: rx + stationW - 10,
         y: ry + BAR_H / 2 + 3.8,
         "text-anchor": "middle",
         "font-family": "var(--sans)",
@@ -1733,7 +1775,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     const col = colorOf(w.cat);
     const wKey = wireKeyPrefix + w.name;
     const wg = el("g", { class: "wire-group", "data-wire": wKey, "data-cat": w.cat });
-    const sw = w.isState ? 2.1 : 1.75;
+    const sw = w.isState ? 2.4 : 2.05;
 
     const nonEntryEvents = w.events.filter(e => e.kind !== "entry" && e.rowObj);
     const tapYs = nonEntryEvents.map(e => tapYMap.get(`${w.name}@${e.row}`)).filter(v => v !== undefined);
@@ -1920,7 +1962,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
     const nextCm = colMeta[blk.colDepth + 1];
     const childParamY = paramEntryYByBlock.get(cb.block) || new Map();
     const yFrom = rowY(cb.fromRow) + BAR_H / 2;
-    const xFrom = cm.barX0 + cm.barW;
+    const xFrom = rowRightX.get(cb.fromRow) ?? (cm.barX0 + cm.barW);
     const xBarNext = nextCm.barX0;
 
     const args = (cb.call.args || []).filter(a => a.vars && a.vars.length);
@@ -2002,6 +2044,7 @@ function renderBlock(blk, cm, colMeta, rowY, tapYMap, paramEntryYByBlock, halo, 
       layers.layerWires.appendChild(fg);
     }
   }
+  return rowRightX;
 }
 
 function renderSystemBuses(buses, colX, colW, maxY, parentG) {
@@ -2016,10 +2059,29 @@ function renderSystemBuses(buses, colX, colW, maxY, parentG) {
     return n;
   }
 
+  // Find the REAL calling bar inside process A that triggers bus b -> process B!
+  function pickSourcePort(procAId, b, targetFnId) {
+    const pA = STATE.procPorts.get(procAId);
+    const boxA = STATE.procBoxes.get(procAId);
+    if (!pA || !pA.callPorts.length) {
+      return { x: boxA.x + boxA.w, y: snap(boxA.y + PROC_HEAD_H + 15) };
+    }
+    const lblLow = (b.label || "").toLowerCase();
+    const direct = pA.callPorts.find(cp => cp.calls.includes(targetFnId));
+    if (direct) return { x: direct.x, y: direct.y };
+    const byOp = pA.callPorts.find(cp => lblLow && (cp.op.includes(lblLow) || cp.src.includes(lblLow)));
+    if (byOp) return { x: byOp.x, y: byOp.y };
+    const idx = portOutCount.get(procAId) || 0;
+    portOutCount.set(procAId, idx + 1);
+    const fallback = pA.callPorts[Math.min(idx, pA.callPorts.length - 1)];
+    return { x: fallback.x, y: fallback.y };
+  }
+
   for (const b of buses) {
     const A = STATE.procBoxes.get(b.from);
     const B = STATE.procBoxes.get(b.to);
-    if (!A || !B) continue;
+    const pB = STATE.procPorts.get(b.to);
+    if (!A || !B || !pB) continue;
 
     const col = colorOf(b.cat);
     const procA = (MODEL.systemProcesses || []).find(p => p.id === b.from);
@@ -2037,89 +2099,75 @@ function renderSystemBuses(buses, colX, colW, maxY, parentG) {
       "data-cat": b.cat,
     });
 
+    // Origin = REAL calling station inside A! Target = REAL top input wire terminal inside B!
+    const src = pickSourcePort(b.from, b, procB ? procB.fnId : "");
+    const dstX = pB.entryX;
+    const dstY = pB.entryY;
+    const inIdx = portInCount.get(b.to) || 0;
+    portInCount.set(b.to, inIdx + 1);
+    const approachX = snap(dstX - 28);
+    const approachFanY = snap(dstY + inIdx * 11);
+
     let pts = [];
     let lblX = 0, lblY = 0;
-    let arrowDir = "right";
+    let fanCurve = false;
 
     if (A.col === B.col) {
-      // Same column! Adjacent downward drop vs long-span gutter
-      if (B.y - (A.y + A.h) < PROC_GAP_Y + 40) {
-        const cx = snap(A.x + Math.min(A.w, B.w) * 0.5);
-        pts = [[cx, A.y + A.h], [cx, B.y]];
-        lblX = cx;
-        lblY = (A.y + A.h + B.y) / 2;
-        arrowDir = "down";
-      } else {
-        // Skip intermediate process in same column cleanly via left highway gutter
-        const lane = nextLane(`skip:${A.col}`);
-        const hx = snap(colX.get(A.col) - 34 - lane * 20);
-        const y1 = snap(A.y + A.h - 46);
-        const y2 = snap(B.y + 46);
-        pts = [[A.x, y1], [hx, y1], [hx, y2], [B.x, y2]];
-        lblX = hx;
-        lblY = (y1 + y2) / 2;
-        arrowDir = "right";
-      }
+      const lane = nextLane(`samecol:${A.col}`);
+      const hwX = snap(colX.get(A.col) + colW.get(A.col) + 28 + lane * 26);
+      const midY = (B.y > A.y && B.y - (A.y + A.h) < PROC_GAP_Y + 40)
+        ? snap((A.y + A.h + dstY) / 2)
+        : snap(dstY - 16 - lane * 10);
+      pts = [[src.x, src.y], [hwX, src.y], [hwX, midY], [dstX, midY], [dstX, dstY]];
+      lblX = (hwX + dstX) / 2;
+      lblY = midY;
     } else if (Math.abs(B.col - A.col) === 1) {
-      // Adjacent column: dedicated orthogonal highway between the two columns
       const goRight = B.col > A.col;
       const hwKey = goRight ? `hw:${A.col}->${B.col}` : `hw:${B.col}->${A.col}`;
       const lane = nextLane(hwKey);
       const hwStart = colX.get(Math.min(A.col, B.col)) + colW.get(Math.min(A.col, B.col));
-      const hx = snap(hwStart + 36 + lane * 34);
-
-      const outIdx = portOutCount.get(b.from + (goRight ? "R" : "L")) || 0;
-      portOutCount.set(b.from + (goRight ? "R" : "L"), outIdx + 1);
-      const inIdx = portInCount.get(b.to + (goRight ? "L" : "R")) || 0;
-      portInCount.set(b.to + (goRight ? "L" : "R"), inIdx + 1);
-
-      const x1 = goRight ? A.x + A.w : A.x;
-      const x2 = goRight ? B.x : B.x + B.w;
-      const y1 = snap(A.y + Math.min(A.h - 36, 92 + outIdx * 38));
-      const y2 = snap(B.y + Math.min(B.h - 36, 92 + inIdx * 38));
-      pts = [[x1, y1], [hx, y1], [hx, y2], [x2, y2]];
+      const hx = snap(hwStart + 32 + lane * 26);
+      const x1 = goRight ? src.x : snap(A.x);
+      if (goRight) {
+        pts = [[x1, src.y], [hx, src.y], [hx, approachFanY], [approachX, approachFanY]];
+        fanCurve = true;
+      } else {
+        const topY = snap(dstY - 16 - inIdx * 10);
+        pts = [[x1, src.y], [hx, src.y], [hx, topY], [dstX, topY], [dstX, dstY]];
+      }
       lblX = hx;
-      lblY = (y1 + y2) / 2 + (lane % 2 === 0 ? -24 : 24);
-      arrowDir = goRight ? "right" : "left";
+      lblY = (src.y + approachFanY) / 2 + (lane % 2 === 0 ? -22 : 22);
     } else {
-      // Multi-column span: exit right edge into empty highway corridor (NEVER drop through processes below A!)
       const lane = nextLane("trunk:bottom");
       const trunkY = snap(maxY + 14 + lane * 26);
-      const outIdx = portOutCount.get(b.from + "R") || 0;
-      portOutCount.set(b.from + "R", outIdx + 1);
-      const y1 = snap(A.y + Math.min(A.h - 36, 92 + outIdx * 38));
-      const startHwX = snap(colX.get(A.col) + colW.get(A.col) + HIGHWAY_W - 22 - lane * 16);
-      const endHwX = snap(colX.get(B.col - 1) + colW.get(B.col - 1) + HIGHWAY_W - 28 - lane * 20);
-      const y2 = snap(B.y + 84 + lane * 24);
-      pts = [[A.x + A.w, y1], [startHwX, y1], [startHwX, trunkY], [endHwX, trunkY], [endHwX, y2], [B.x, y2]];
+      const startHwX = snap(colX.get(A.col) + colW.get(A.col) + HIGHWAY_W - 22 - lane * 18);
+      const endHwX = snap(colX.get(B.col - 1) + colW.get(B.col - 1) + HIGHWAY_W - 26 - lane * 20);
+      pts = [[src.x, src.y], [startHwX, src.y], [startHwX, trunkY], [endHwX, trunkY], [endHwX, approachFanY], [approachX, approachFanY]];
+      fanCurve = true;
       lblX = (startHwX + endHwX) / 2;
       lblY = trunkY;
-      arrowDir = "right";
     }
 
-    const d = roundedOrthoPath(pts, 12);
-    bg.appendChild(el("path", { d, fill: "none", stroke: halo, "stroke-width": 7, "stroke-linejoin": "round" }));
+    let d = roundedOrthoPath(pts, 11);
+    if (fanCurve) {
+      const c1x = approachX + (dstX - approachX) * 0.5;
+      const c2x = approachX + (dstX - approachX) * 0.55;
+      d += ` C ${c1x} ${approachFanY}, ${c2x} ${dstY}, ${dstX} ${dstY}`;
+    }
+    bg.appendChild(el("path", { d, fill: "none", stroke: halo, "stroke-width": 6, "stroke-linejoin": "round" }));
     bg.appendChild(el("path", {
       d,
       fill: "none",
       stroke: col,
-      "stroke-width": 3,
+      "stroke-width": 2.2,
       "stroke-linejoin": "round",
       "stroke-linecap": "round",
-      "stroke-dasharray": b.cat === "io" ? "10 5" : null,
+      "stroke-dasharray": b.cat === "io" ? "8 5" : null,
     }));
 
-    // Origin output dot
-    bg.appendChild(el("circle", { cx: pts[0][0], cy: pts[0][1], r: 5, fill: col, stroke: halo, "stroke-width": 2 }));
-
-    // Destination crisp arrowhead
-    const end = pts[pts.length - 1];
-    const ex = end[0], ey = end[1];
-    let tri = "";
-    if (arrowDir === "right") tri = `${ex},${ey} ${ex - 11},${ey - 5.5} ${ex - 11},${ey + 5.5}`;
-    else if (arrowDir === "left") tri = `${ex},${ey} ${ex + 11},${ey - 5.5} ${ex + 11},${ey + 5.5}`;
-    else tri = `${ex},${ey} ${ex - 5.5},${ey - 11} ${ex + 5.5},${ey - 11}`;
-    bg.appendChild(el("polygon", { points: tri, fill: col }));
+    // Real source port dot right on calling station's edge + glowing arrival ring on B's entry terminal!
+    bg.appendChild(el("circle", { cx: pts[0][0], cy: pts[0][1], r: 3.6, fill: col, stroke: halo, "stroke-width": 1.5 }));
+    bg.appendChild(el("circle", { cx: dstX, cy: dstY, r: 5.5, fill: "none", stroke: col, "stroke-width": 1.3, "stroke-opacity": 0.6 }));
 
     // Clean bus badge
     if (b.label) {

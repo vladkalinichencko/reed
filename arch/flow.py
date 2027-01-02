@@ -553,12 +553,20 @@ def _short_op_label(
         if resolved_calls:
             return resolved_calls[0]["id"].split(".")[-1]
         expr_txt = _fmt_expr(val)
+        if expr_txt.startswith("retrying(") and "download_video" in raw_src:
+            return "retry download_video"
         m = re.match(r"^(?:[A-Za-z0-9_]+\.)*([A-Za-z_][A-Za-z0-9_]*)\s*\(", expr_txt)
         if m:
-            return m.group(1)
-        if defs and expr_txt in ("true", "false", "[]", "{}", "0", '""', '"None"', "None"):
-            return f"{defs[0]['name']} = {expr_txt}"[:26]
-        return expr_txt[:26] if expr_txt else (defs[0]["name"] if defs else "bind")
+            inner = m.group(1)
+            if inner == "retrying":
+                m2 = re.search(r"lambda[^:]*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(", raw_src)
+                if m2:
+                    return f"retry {m2.group(1)}"
+            return inner
+        if defs and expr_txt in ("true", "false", "[]", "{}", "0", '""', '"None"', "None", '"[…]"', "[…]", '"{…}"', "{…}"):
+            clean_rhs = expr_txt.strip('"')
+            return f"{defs[0]['name']} = {clean_rhs}"[:28]
+        return expr_txt[:28] if expr_txt else (defs[0]["name"] if defs else "bind")
 
     if kind == "assign":
         val = stmt.get("value")
@@ -618,10 +626,12 @@ def _short_op_label(
         if defs:
             return " & ".join(d["name"] for d in defs[:2]) + "?"
         cond_txt = _fmt_expr(stmt.get("cond"))
-        if len(cond_txt) <= 22 and cond_txt:
+        if cond_txt and len(cond_txt) <= 34:
             return cond_txt
         if "isEmpty" in raw_src:
             return "not empty" if "!" in raw_src else "empty"
+        if cond_txt:
+            return cond_txt[:31] + "…"
         return "if"
 
     if kind == "switch":
