@@ -108,27 +108,38 @@ private struct SectionHeading: View {
     let fold: HeadingFold
     var allowsNarrationTap = false
     @Environment(ReaderCoordinator.self) private var reader
+    @Environment(\.isTapAdvanceActive) private var isTapAdvanceActive
 
     var body: some View {
         HeadingView(level: level, title: title, fold: fold, pieceIndex: index)
             .overlay {
-                if fold != .none {
-                    Color.clear
-                        .contentShape(.rect)
-                        .onTapGesture {
-                            reader.send(.toggleSection(index))
-                        }
-                } else if allowsNarrationTap {
-                    Color.clear
-                        .contentShape(.rect)
-                        .onTapGesture {
-                            if reader.canSeekOnNarrationTap() {
-                                reader.seekNarration(toPiece: index, fraction: 0)
+                if !isTapAdvanceActive {
+                    if fold != .none {
+                        Color.clear
+                            .contentShape(.rect)
+                            .onTapGesture {
+                                reader.send(.toggleSection(index))
                             }
-                        }
+                    } else if allowsNarrationTap {
+                        Color.clear
+                            .contentShape(.rect)
+                            .onTapGesture {
+                                if reader.canSeekOnNarrationTap() {
+                                    reader.seekNarration(toPiece: index, fraction: 0)
+                                }
+                            }
+                    }
                 }
             }
             .contextMenu {
+                if fold != .none {
+                    Button(
+                        fold == .open ? "Collapse Section" : "Expand Section",
+                        systemImage: fold == .open ? "chevron.up" : "chevron.down"
+                    ) {
+                        reader.send(.toggleSection(index))
+                    }
+                }
                 Button("Copy", systemImage: "doc.on.doc") {
                     ClipboardAdapter.copy(MarkedMarkdown.plainText(title, baseURL: nil))
                 }
@@ -187,10 +198,12 @@ struct HeadingView: View {
 
 extension EnvironmentValues {
     @Entry var plateTextWidth: CGFloat?
+    @Entry var isTapAdvanceActive = false
 }
 
 private struct ArticleParagraph: View {
     @Environment(ReaderCoordinator.self) private var reader
+    @Environment(\.openURL) private var openURL
     let blockMarkdown: String
     let blockIndex: Int
     let articleFolderURL: URL
@@ -249,6 +262,7 @@ private struct ArticleParagraph: View {
         let markdown = blockMarkdown
         let folderURL = articleFolderURL
         let provider = aiProvider
+        let openLink = openURL
 
         return TextSelectionMenu(
             key: [
@@ -258,18 +272,26 @@ private struct ArticleParagraph: View {
                 AnyHashable(provider),
             ]
         ) { selected in
-            var menuItems: [UIMenuElement] = []
+            var primaryItems: [UIMenuElement] = []
+            var aiItems: [UIMenuElement] = []
 
             if !selected.text.isEmpty {
                 let renderedText = MarkedMarkdown.plainText(markdown, baseURL: folderURL)
                 let annotationTarget = coordinator.target(pieceIndex, text: renderedText, quote: selected.text)
 
-                menuItems += annotationCommands(annotations, at: annotationTarget).map { command in
+                primaryItems += annotationCommands(annotations, at: annotationTarget).map { command in
                     UIAction(title: command.title, image: UIImage(systemName: command.systemImage)) { _ in
                         coordinator.send(.mark(command, annotationTarget))
                     }
                 }
-                menuItems.append(
+                if let linkURL = selected.url {
+                    primaryItems.append(
+                        UIAction(title: "Open Link", image: UIImage(systemName: "safari")) { _ in
+                            openLink(linkURL)
+                        }
+                    )
+                }
+                aiItems.append(
                     UIAction(
                         title: "Ask \(provider.displayName)",
                         image: UIImage(systemName: "bubble.left.and.text.bubble.right")
@@ -277,7 +299,7 @@ private struct ArticleParagraph: View {
                         coordinator.send(.ask(selected.text, piece: pieceIndex))
                     }
                 )
-                menuItems.append(
+                aiItems.append(
                     UIAction(title: "Copy as Prompt", image: UIImage(systemName: "text.quote")) { _ in
                         coordinator.send(.copyPrompt(selected.text, piece: pieceIndex))
                     }
@@ -288,7 +310,7 @@ private struct ArticleParagraph: View {
                 let saveTitle = selected.images.count == 1
                     ? "Save Picture to Photos"
                     : "Save \(selected.images.count) Pictures to Photos"
-                menuItems.append(
+                primaryItems.append(
                     UIAction(title: saveTitle, image: UIImage(systemName: "square.and.arrow.down")) { _ in
                         for selectedImage in selected.images {
                             UIImageWriteToSavedPhotosAlbum(selectedImage, nil, nil, nil)
@@ -297,7 +319,14 @@ private struct ArticleParagraph: View {
                 )
             }
 
-            return menuItems
+            var groups: [UIMenuElement] = []
+            if !primaryItems.isEmpty {
+                groups.append(UIMenu(title: "", options: .displayInline, children: primaryItems))
+            }
+            if !aiItems.isEmpty {
+                groups.append(UIMenu(title: "", options: .displayInline, children: aiItems))
+            }
+            return groups
         }
     }
 

@@ -4,6 +4,22 @@ import UIKit
 struct ReaderHeaderTitleView: UIViewRepresentable {
     let text: String
 
+    static func fittedSize(for proposal: ProposedViewSize, intrinsic: CGSize) -> CGSize {
+        let width: CGFloat
+        if let proposedWidth = proposal.width, proposedWidth.isFinite {
+            width = max(proposedWidth, 0)
+        } else {
+            width = max(intrinsic.width, 0)
+        }
+        let height: CGFloat
+        if let proposedHeight = proposal.height, proposedHeight.isFinite {
+            height = max(proposedHeight, 0)
+        } else {
+            height = max(intrinsic.height, 0)
+        }
+        return CGSize(width: width, height: height)
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
@@ -15,11 +31,21 @@ struct ReaderHeaderTitleView: UIViewRepresentable {
         label.textColor = .label
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
+        label.allowsDefaultTighteningForTruncation = true
+        label.clipsToBounds = true
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
         label.text = text
         context.coordinator.displayedText = text
         return label
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: UILabel,
+        context: Context
+    ) -> CGSize? {
+        Self.fittedSize(for: proposal, intrinsic: uiView.intrinsicContentSize)
     }
 
     func updateUIView(_ label: UILabel, context: Context) {

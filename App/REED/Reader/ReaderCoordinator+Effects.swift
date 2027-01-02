@@ -8,7 +8,7 @@ extension ReaderCoordinator {
         switch action {
         case .scrolled, .mark, .readThrough, .showLine, .moveLine, .settleLine:
             performProgressAndLineEffect(action, from: previousState, to: nextState)
-        case .ask, .copyPrompt, .opened, .plate, .advanceLine, .toggleSection, .foldAll, .jumpToHeading:
+        case .ask, .copyPrompt, .opened, .plate, .advanceLine, .toggleSection, .foldAll, .jumpToHeading, .returnToReadingPlace:
             performNavigationEffect(action, from: previousState, to: nextState)
         case .speedReading, .find, .findQuery, .findStep, .found, .speedRead, .narratedPiece, .narratedCursor:
             performSearchAndPlaybackEffect(action, from: previousState, to: nextState)
@@ -135,6 +135,37 @@ extension ReaderCoordinator {
                     await Task.yield()
                     self.send(.opened)
                 }
+            }
+
+        case let .returnToReadingPlace(fallbackPiece):
+            cancelTapAdvanceScroll?()
+            if isNarrationActive, narrationScrollMode == .detached {
+                resumeNarrationAutoScroll()
+                return
+            }
+            if nextState.folded != previousState.folded {
+                library.apply(.fold(nextState.folded.sorted(), itemID: materialID))
+            }
+            let targetPiece = nextState.showsLine ? (nextState.line?.piece ?? fallbackPiece) : fallbackPiece
+            if nextState.showsLine,
+               let activeLine = nextState.line,
+               nextState.folded == previousState.folded,
+               shown.contains(activeLine.piece),
+               y(of: activeLine) != nil {
+                scrollToReadingLine(activeLine)
+            } else if nextState.folded != previousState.folded {
+                pendingLineAlignment = nextState.showsLine ? nextState.line : nil
+                Task {
+                    await Task.yield()
+                    self.scroll(targetPiece, REEDMetrics.readingAnchor)
+                }
+            } else if shown.contains(targetPiece) {
+                withAnimation(.smooth(duration: 0.3)) {
+                    scroll(targetPiece, REEDMetrics.readingAnchor)
+                }
+            } else {
+                pendingLineAlignment = nextState.showsLine ? nextState.line : nil
+                scroll(targetPiece, REEDMetrics.readingAnchor)
             }
 
         default:

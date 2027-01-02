@@ -146,10 +146,12 @@ struct ReadingLineGeometry {
         guard let lineY = y(of: line, visible: visible).map(Double.init) else {
             return nil
         }
+        let matchingIndices = allStops.indices.filter { allStops[$0].line.piece == line.piece }
+        let searchIndices = matchingIndices.isEmpty ? Array(allStops.indices) : matchingIndices
         let stopDistance = { (stopRange: ClosedRange<Double>) in
             abs(min(max(lineY, stopRange.lowerBound), stopRange.upperBound) - lineY)
         }
-        return allStops.indices.min {
+        return searchIndices.min {
             stopDistance(allStops[$0].range) < stopDistance(allStops[$1].range)
         }
     }
@@ -159,21 +161,24 @@ struct ReadingLineGeometry {
     }
 
     func nextLine(after currentLine: ReadingLine, visible: [Int]) -> ReadingLine? {
-        let allStops = lineStops(visible: visible)
-        if let currentIndex = stopIndex(of: currentLine, in: allStops, visible: visible) {
-            if currentIndex + 1 < allStops.count {
-                return allStops[currentIndex + 1].line
+        if let blockStops = stops(of: currentLine.piece) {
+            let blockLineStops = stopsForBlock(blockStops, lastVisiblePiece: visible.last)
+            if let currentIndex = stopIndex(of: currentLine, in: blockLineStops, visible: visible),
+               currentIndex + 1 < blockLineStops.count {
+                return blockLineStops[currentIndex + 1].line
             }
-            if let lastStopPiece = allStops.last?.line.piece,
-               let nextVisiblePiece = visible.first(where: { $0 > lastStopPiece }) {
-                return ReadingLine(piece: nextVisiblePiece, fraction: 0)
-            }
-            return nil
         }
         if let nextVisiblePiece = visible.first(where: { $0 > currentLine.piece }) {
             return ReadingLine(piece: nextVisiblePiece, fraction: 0)
         }
         return nil
+    }
+
+    mutating func pruneHidden(visible: [Int]) {
+        let visibleSet = Set(visible)
+        rows = rows.filter { visibleSet.contains($0.key) }
+        shown = shown.intersection(visibleSet)
+        rebuildAllStops(visible: visible)
     }
 
     mutating func rebuildAllStops(visible: [Int]) {
@@ -213,6 +218,33 @@ struct ReadingLineGeometry {
         textLines = merged
         rebuildAllStops(visible: visible)
         return true
+    }
+
+    private func stopsForBlock(_ blockStops: BlockStops, lastVisiblePiece: Int?) -> [LineStop] {
+        var result: [LineStop] = []
+        let contentHeight = max(Double(blockStops.row.height - REEDSpacing.gap), 1)
+        let bottomEdge = Double(blockStops.row.maxY - REEDSpacing.gap / 2)
+        result.append(
+            LineStop(
+                line: ReadingLine(piece: blockStops.piece, fraction: 0),
+                range: blockStops.top ... blockStops.top
+            )
+        )
+        for stopRange in blockStops.inside {
+            let isDocumentEnd = blockStops.piece == lastVisiblePiece
+                && stopRange.lowerBound == bottomEdge
+                && stopRange.upperBound == bottomEdge
+            let fraction = isDocumentEnd
+                ? 1
+                : min(max((stopRange.lowerBound - Double(blockStops.row.minY)) / contentHeight, 0), 1)
+            result.append(
+                LineStop(
+                    line: ReadingLine(piece: blockStops.piece, fraction: fraction),
+                    range: stopRange
+                )
+            )
+        }
+        return result
     }
 
     private func stops(of piece: Int) -> BlockStops? {
@@ -283,10 +315,13 @@ struct ReadingLineGeometry {
             : ReadingLine.stops(within: contentRange, lines: matchingTextLines)
         let bottomEdge = Double(rowFrame.maxY - REEDSpacing.gap / 2)
 
+        let rawTop = (contentRange.lowerBound - Double(REEDSpacing.gap) + firstLineTop) / 2
+        let clampedTop = min(rawTop, firstLineTop)
+
         stopsByPiece[piece] = BlockStops(
             piece: piece,
             row: rowFrame,
-            top: (contentRange.lowerBound - Double(REEDSpacing.gap) + firstLineTop) / 2,
+            top: clampedTop,
             inside: piece == lastVisiblePiece ? insideStops + [bottomEdge...bottomEdge] : insideStops,
             hasMeasuredLines: !isTextBlock || !matchingTextLines.isEmpty
         )

@@ -1254,4 +1254,233 @@ final class ReaderStateTests: XCTestCase {
         state = readerReduce(state, .readThrough(lastPiece), document: document)
         XCTAssertEqual(state.line, ReadingLine(piece: lastPiece, fraction: 1))
     }
+
+    func testReaderHeaderTitleViewClampsLongTitleToProposedWidth() {
+        let fitted = ReaderHeaderTitleView.fittedSize(
+            for: ProposedViewSize(width: 180, height: 28),
+            intrinsic: CGSize(width: 520, height: 22)
+        )
+        XCTAssertEqual(fitted.width, 180, accuracy: 0.001)
+        XCTAssertEqual(fitted.height, 28, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testTextSelectionMenuNormalizesSingleStandardEditCopyIntoLargeInlineRow() {
+        let copyAction = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in }
+        let highlightAction = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { _ in }
+        let strikeAction = UIAction(title: "Strikethrough", image: UIImage(systemName: "strikethrough")) { _ in }
+        let askAction = UIAction(title: "Ask Gemini", image: nil) { _ in }
+        let shareAction = UIAction(title: "Share...", image: nil) { _ in }
+
+        let standardEdit = UIMenu(
+            title: "",
+            identifier: .standardEdit,
+            options: .displayInline,
+            children: [copyAction]
+        )
+        standardEdit.preferredElementSize = .medium
+        let shareMenu = UIMenu(title: "", identifier: .share, options: .displayInline, children: [shareAction])
+
+        let appGroups: [UIMenuElement] = [
+            UIMenu(title: "", options: .displayInline, children: [highlightAction, strikeAction]),
+            UIMenu(title: "", options: .displayInline, children: [askAction]),
+        ]
+
+        let composed = TextSelectionMenu.composedEditMenu(
+            appItems: appGroups,
+            suggestedActions: [standardEdit, shareMenu]
+        )
+
+        let compactSingleMenus = composed.children.compactMap { element -> UIMenu? in
+            guard let menu = element as? UIMenu,
+                  menu.preferredElementSize != .large,
+                  menu.children.count < 2 else {
+                return nil
+            }
+            return menu
+        }
+        XCTAssertTrue(compactSingleMenus.isEmpty)
+
+        let firstGroup = composed.children.first as? UIMenu
+        XCTAssertEqual(firstGroup?.preferredElementSize, .large)
+        XCTAssertEqual(firstGroup?.children.map(\.title), ["Copy", "Highlight", "Strikethrough"])
+    }
+
+    @MainActor
+    func testReturnToReadingPlaceUnfoldsHiddenSectionAndScrollsToLine() async {
+        let foldedDoc = ReaderDocument(
+            markdown: "# Book\n\n## Section One\n\nHidden paragraph.\n\n## Section Two\n\nVisible paragraph.",
+            title: "Book"
+        )
+        let root = FileManager.default.temporaryDirectory.appending(path: "reader-return-folded-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LibraryModel(storageURL: root.appending(path: "app"), cacheURL: root.appending(path: "cache"))
+        let coordinator = ReaderCoordinator(
+            document: foldedDoc,
+            materialID: "article:book",
+            title: "Book",
+            source: nil,
+            baseURL: root,
+            kind: .article,
+            place: 1,
+            opening: 1,
+            showsLine: true,
+            library: library,
+            plainText: { $0 }
+        )
+
+        var scrolledTargets: [Int] = []
+        coordinator.scroll = { piece, _ in
+            scrolledTargets.append(piece)
+        }
+        coordinator.send(.opened)
+        coordinator.send(.moveLine(ReadingLine(piece: 2, fraction: 0.4)))
+        coordinator.send(.foldAll(true))
+        XCTAssertFalse(coordinator.visible.contains(2))
+
+        coordinator.send(.returnToReadingPlace(1))
+        XCTAssertTrue(coordinator.visible.contains(2))
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(scrolledTargets, [2])
+    }
+
+    @MainActor
+    func testTapAdvanceDoesNotSkipUnmeasuredBlocksAfterSectionUnfolds() {
+        let sectionedDoc = ReaderDocument(
+            markdown: "# Book\n\nIntro paragraph.\n\n## Section One\n\nFirst inside.\n\nSecond inside.\n\n## Section Two\n\nNext section.",
+            title: "Book"
+        )
+        let root = FileManager.default.temporaryDirectory.appending(path: "reader-unfold-advance-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LibraryModel(storageURL: root.appending(path: "app"), cacheURL: root.appending(path: "cache"))
+        let coordinator = ReaderCoordinator(
+            document: sectionedDoc,
+            materialID: "article:book",
+            title: "Book",
+            source: nil,
+            baseURL: root,
+            kind: .article,
+            place: 1,
+            opening: 1,
+            showsLine: true,
+            library: library,
+            plainText: { $0 }
+        )
+
+        coordinator.send(.opened)
+        coordinator.send(.foldAll(true))
+        XCTAssertEqual(coordinator.visible, [1, 2, 5])
+
+        coordinator.rowChanged(1, CGRect(x: 0, y: 0, width: 320, height: 60))
+        coordinator.rowChanged(2, CGRect(x: 0, y: 60, width: 320, height: 56))
+        coordinator.rowChanged(5, CGRect(x: 0, y: 116, width: 320, height: 56))
+        coordinator.shownChanged([1, 2, 5])
+        coordinator.textLinesChanged([12 ... 34, 74 ... 96, 130 ... 152])
+
+        coordinator.send(.advanceLine)
+        XCTAssertEqual(coordinator.state.line, ReadingLine(piece: 2, fraction: 0))
+        XCTAssertEqual(coordinator.visible, [1, 2, 3, 4, 5])
+
+        coordinator.send(.advanceLine)
+        XCTAssertEqual(coordinator.state.line, ReadingLine(piece: 3, fraction: 0))
+    }
+
+    @MainActor
+    func testStopIndexNeverJumpsAcrossPiecesWithOverlappingStaleRows() {
+        let twoParagraphDoc = ReaderDocument(
+            markdown: "# Book\n\nFirst block.\n\nSecond block.",
+            title: "Book"
+        )
+        var geometry = ReadingLineGeometry(document: twoParagraphDoc)
+        let visible = [1, 2]
+        _ = geometry.rowChanged(1, CGRect(x: 0, y: 100, width: 320, height: 100), visible: visible)
+        _ = geometry.rowChanged(2, CGRect(x: 0, y: 100, width: 320, height: 100), visible: visible)
+        _ = geometry.shownChanged(visible, visible: visible)
+        _ = geometry.textLinesChanged([112 ... 130, 140 ... 158], visible: visible)
+
+        let next = geometry.nextLine(after: ReadingLine(piece: 1, fraction: 0), visible: visible)
+        XCTAssertEqual(next?.piece, 1)
+        XCTAssertGreaterThan(next?.fraction ?? 0, 0)
+    }
+
+    func testHeadingTopStopStaysAboveFirstTextLine() {
+        let headingDoc = ReaderDocument(
+            markdown: "# Book\n\n## Long Heading Title",
+            title: "Book"
+        )
+        var geometry = ReadingLineGeometry(document: headingDoc)
+        let visible = [1]
+        _ = geometry.rowChanged(1, CGRect(x: 0, y: 200, width: 320, height: 90), visible: visible)
+        _ = geometry.shownChanged(visible, visible: visible)
+        _ = geometry.textLinesChanged([214 ... 242, 242 ... 270], visible: visible)
+
+        let topY = geometry.y(of: ReadingLine(piece: 1, fraction: 0), visible: visible)
+        XCTAssertNotNil(topY)
+        XCTAssertLessThanOrEqual(topY ?? .greatestFiniteMagnitude, 214)
+    }
+
+    @MainActor
+    func testTapAdvanceInstallerBlocksSimultaneousTapsAndRequiresSubviewTapsToFail() {
+        let shortDoc = ReaderDocument(markdown: "# Book\n\nParagraph.", title: "Book")
+        let root = FileManager.default.temporaryDirectory.appending(path: "reader-tap-isolation-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = LibraryModel(storageURL: root.appending(path: "app"), cacheURL: root.appending(path: "cache"))
+        let coordinator = ReaderCoordinator(
+            document: shortDoc,
+            materialID: "article:book",
+            title: "Book",
+            source: nil,
+            baseURL: root,
+            kind: .article,
+            place: 1,
+            opening: 1,
+            showsLine: true,
+            library: library,
+            plainText: { $0 }
+        )
+
+        let scrollView = UIScrollView()
+        let childView = UIView()
+        scrollView.addSubview(childView)
+        let outsideView = UIView()
+
+        let installer = TapAdvanceInstaller.Coordinator(reader: coordinator, mediaPresenter: nil)
+        installer.isEnabled = true
+        installer.attach(to: scrollView)
+
+        let scrollTap = UITapGestureRecognizer()
+        let childTap = UITapGestureRecognizer()
+        childView.addGestureRecognizer(childTap)
+        let outsideTap = UITapGestureRecognizer()
+        outsideView.addGestureRecognizer(outsideTap)
+
+        XCTAssertFalse(installer.gestureRecognizer(scrollTap, shouldRecognizeSimultaneouslyWith: childTap))
+        XCTAssertTrue(installer.gestureRecognizer(scrollTap, shouldBeRequiredToFailBy: childTap))
+        XCTAssertFalse(installer.gestureRecognizer(scrollTap, shouldBeRequiredToFailBy: outsideTap))
+
+        installer.isEnabled = false
+        XCTAssertFalse(installer.gestureRecognizer(scrollTap, shouldBeRequiredToFailBy: childTap))
+    }
+
+    func testNextPullStateHidesAfterPartialPullReleaseAndIgnoresStaleOverscroll() {
+        var state = NextPullState()
+        XCTAssertFalse(state.update(overscroll: 32, isInteracting: true))
+        XCTAssertTrue(state.isVisible)
+        XCTAssertGreaterThan(state.progress, 0)
+
+        XCTAssertFalse(state.update(overscroll: 32, isInteracting: false))
+        XCTAssertFalse(state.isVisible)
+        XCTAssertEqual(state.progress, 0)
+
+        XCTAssertFalse(state.update(overscroll: 40, isInteracting: false))
+        XCTAssertFalse(state.isVisible)
+        XCTAssertEqual(state.progress, 0)
+    }
 }

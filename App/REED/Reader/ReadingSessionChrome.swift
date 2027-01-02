@@ -24,7 +24,6 @@ extension AnnotationCommand {
 
 struct NextPullState: Equatable {
     static let showThreshold: CGFloat = 0.1
-    static let revealDistance: CGFloat = 24
     static let armThreshold: CGFloat = 72
     static let unarmThreshold: CGFloat = 56
 
@@ -138,17 +137,7 @@ struct ReturnToReadingButton: View {
     var body: some View {
         if let returnTarget {
             Button {
-                if reader.isNarrationActive, reader.narrationScrollMode == .detached {
-                    reader.resumeNarrationAutoScroll()
-                } else if reader.state.showsLine,
-                          let activeLine = reader.state.line,
-                          reader.y(of: activeLine) != nil {
-                    reader.scrollToReadingLine(activeLine)
-                } else {
-                    withAnimation(.smooth(duration: 0.3)) {
-                        reader.scroll(returnTarget.piece, REEDMetrics.readingAnchor)
-                    }
-                }
+                reader.send(.returnToReadingPlace(returnTarget.piece))
             } label: {
                 Image(
                     systemName: returnTarget.direction == .up
@@ -173,20 +162,16 @@ struct NextArticleBubble: View {
     let canAdvance: Bool
     let isAdvancing: Bool
     let isConfirmingComplete: Bool
-    let bottomOverscroll: CGFloat
     let nextPull: NextPullState
     let nextItem: LibraryItem?
     let onTrigger: () -> Void
 
     var body: some View {
-        let isShown = (isConfirmingComplete || (canAdvance && bottomOverscroll > NextPullState.showThreshold)) && !isAdvancing
-        let activePull = isConfirmingComplete ? max(bottomOverscroll, NextPullState.armThreshold) : bottomOverscroll
-        let reveal = isConfirmingComplete ? 1 : min(max(activePull / NextPullState.revealDistance, 0), 1)
-        let armProgress = isConfirmingComplete ? 1 : min(max(activePull / NextPullState.armThreshold, 0), 1)
+        let isShown = (isConfirmingComplete || (canAdvance && nextPull.isVisible)) && !isAdvancing
+        let pullProgress = isConfirmingComplete ? 1 : nextPull.progress
         let isArmed = nextPull.isArmed || isConfirmingComplete
-        let travelPull = max(activePull - NextPullState.revealDistance, 0)
-        let riseOffset = shouldRiseOffset(isShown: isShown, isAdvancing: isAdvancing, reveal: reveal, extraPull: travelPull)
-        let pillOpacity = isShown ? Double(min(reveal * 2.2, 1)) : 0
+        let riseOffset = bubbleOffset(isShown: isShown, isAdvancing: isAdvancing, progress: pullProgress)
+        let pillOpacity = isShown ? Double(pullProgress) : 0
 
         Button(action: onTrigger) {
             HStack(spacing: REEDSpacing.sm) {
@@ -214,7 +199,7 @@ struct NextArticleBubble: View {
             .animation(REEDMotion.snappy, value: isArmed)
         }
         .buttonStyle(.plain)
-        .scaleEffect(isConfirmingComplete ? 1.06 : (0.94 + 0.06 * armProgress + (isArmed ? 0.04 : 0)))
+        .scaleEffect(isConfirmingComplete ? 1.04 : (0.90 + 0.10 * pullProgress + (isArmed ? 0.04 : 0)))
         .opacity(pillOpacity)
         .offset(y: riseOffset)
         .padding(.bottom, REEDSpacing.gutter)
@@ -223,14 +208,14 @@ struct NextArticleBubble: View {
         .animation(REEDMotion.smooth, value: isAdvancing)
     }
 
-    private func shouldRiseOffset(isShown: Bool, isAdvancing: Bool, reveal: CGFloat, extraPull: CGFloat) -> CGFloat {
+    private func bubbleOffset(isShown: Bool, isAdvancing: Bool, progress: CGFloat) -> CGFloat {
         if isAdvancing {
             return 28
         }
         if !isShown {
-            return 76
+            return 68
         }
-        return (1 - reveal) * 68 - extraPull * 0.25
+        return (1 - progress) * 52
     }
 }
 

@@ -60,16 +60,10 @@ struct MaterialReader: View {
             }
         }
 
-        Group {
-            if contentsReveal > 0 {
-                activeContent
-                    .blur(radius: contentsReveal * Self.contentsMaxBlur)
-                    .opacity(1 - contentsReveal * Self.contentsBackgroundOpacityDrop)
-            } else {
-                activeContent
-            }
-        }
-        .allowsHitTesting(!showsContents)
+        activeContent
+            .blur(radius: contentsReveal * Self.contentsMaxBlur)
+            .opacity(1 - contentsReveal * Self.contentsBackgroundOpacityDrop)
+            .allowsHitTesting(!showsContents)
         .overlay {
             if isContentsMounted {
                 ContentsOverlay(
@@ -293,6 +287,7 @@ struct ReaderHeaderTitle: View {
         ReaderHeaderTitleView(text: text)
             .frame(minWidth: 0, idealWidth: 1000, maxWidth: .infinity, alignment: .leading)
             .frame(height: 28)
+            .clipped()
             .contentShape(.rect)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)

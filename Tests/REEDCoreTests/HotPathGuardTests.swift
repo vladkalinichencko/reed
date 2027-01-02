@@ -165,8 +165,26 @@ final class HotPathGuardTests: XCTestCase {
         let chromeSource = try String(contentsOf: AppSources.file(named: "ReadingSessionChrome.swift"), encoding: .utf8)
         let returnButton = try XCTUnwrap(declarationBody("struct ReturnToReadingButton:", in: chromeSource))
         XCTAssertTrue(
-            returnButton.contains("REEDMetrics.readingAnchor") && returnButton.contains("scrollToReadingLine("),
-            "ReturnToReadingButton must scroll to the shared REEDMetrics.readingAnchor instead of the top edge"
+            returnButton.contains(".returnToReadingPlace("),
+            "ReturnToReadingButton must route through ReaderAction.returnToReadingPlace"
+        )
+        let effectsSource = try String(contentsOf: AppSources.file(named: "ReaderCoordinator+Effects.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            effectsSource.contains("REEDMetrics.readingAnchor") && effectsSource.contains("scrollToReadingLine("),
+            "ReturnToReadingPlace must scroll to the shared REEDMetrics.readingAnchor instead of the top edge"
+        )
+
+        let materialReaderSource = try String(contentsOf: AppSources.file(named: "MaterialReader.swift"), encoding: .utf8)
+        let materialReaderBody = try XCTUnwrap(declarationBody("struct MaterialReader:", in: materialReaderSource))
+        XCTAssertFalse(
+            materialReaderBody.contains("if contentsReveal > 0"),
+            "MaterialReader must apply contents blur directly without an identity-splitting branch that resets scroll position"
+        )
+
+        let headerChromeSource = try String(contentsOf: AppSources.file(named: "ReaderHeaderChrome.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            headerChromeSource.contains("func sizeThatFits(") && headerChromeSource.contains("label.clipsToBounds = true"),
+            "ReaderHeaderTitleView must clamp its size to the proposed toolbar width and clip overflow"
         )
 
         let gridSource = try String(contentsOf: AppSources.file(named: "CardGridController.swift"), encoding: .utf8)
@@ -192,13 +210,15 @@ final class HotPathGuardTests: XCTestCase {
         )
         let bubbleBody = try XCTUnwrap(declarationBody("struct NextArticleBubble:", in: chromeSource))
         XCTAssertTrue(
-            bubbleBody.contains("bottomOverscroll > NextPullState.showThreshold") && !bubbleBody.contains("nextArticleRevealDistance"),
-            "NextArticleBubble must stay hidden until rubber-band overscroll begins and track the pull directly"
+            bubbleBody.contains("nextPull.isVisible") && bubbleBody.contains("nextPull.progress"),
+            "NextArticleBubble must render exclusively from NextPullState visibility and continuous progress"
         )
         let listSource = try String(contentsOf: AppSources.file(named: "ScrollToTopDisabler.swift"), encoding: .utf8)
         XCTAssertTrue(
-            listSource.contains("observe(\\.contentOffset") && listSource.contains("scrollViewBottomOverscroll("),
-            "PlateScrollList must measure bottom overscroll from the real UIScrollView instead of ScrollGeometry.containerSize"
+            listSource.contains("observe(\\.contentOffset")
+                && listSource.contains("observe(\\.contentSize")
+                && listSource.contains("scrollViewBottomOverscroll("),
+            "PlateScrollList must measure bottom overscroll from live UIScrollView contentOffset and contentSize"
         )
         XCTAssertFalse(
             listSource.contains("geometry.containerSize"),

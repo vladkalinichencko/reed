@@ -50,6 +50,7 @@ final class ReaderCoordinator {
     @ObservationIgnored var viewportHeight: () -> CGFloat = { 0 }
     @ObservationIgnored var onNarrationSeek: ((Int, Double) -> Void)?
     @ObservationIgnored var lineGripFrame: CGRect?
+    @ObservationIgnored var pendingLineAlignment: ReadingLine?
     @ObservationIgnored private(set) var revealed: Set<Int> = []
     @ObservationIgnored private var lineGeometry: ReadingLineGeometry
     var rows: [Int: CGRect] {
@@ -136,10 +137,14 @@ final class ReaderCoordinator {
         let nextState = readerReduce(state, action, document: document)
 
         if nextState.folded != previousState.folded {
+            cancelTapAdvanceScroll?()
             let updatedVisibleBlocks = document.visibleBlocks(folded: nextState.folded)
             revealed = Set(updatedVisibleBlocks).subtracting(visible)
             visible = updatedVisibleBlocks
-            lineGeometry.rebuildAllStops(visible: visible)
+            lineGeometry.pruneHidden(visible: visible)
+            if tracksLineLayout {
+                lineLayoutTick &+= 1
+            }
         } else {
             revealed = []
         }
@@ -230,6 +235,7 @@ final class ReaderCoordinator {
     }
 
     func noteUserScroll() {
+        pendingLineAlignment = nil
         cancelTapAdvanceScroll?()
         guard isNarrationActive, narrationScrollMode != .detached else {
             return
@@ -353,11 +359,14 @@ final class ReaderCoordinator {
         let previousState = state
         let nextState = readerReduce(state, .moveLine(targetLine), document: document)
 
-        if nextState.folded != previousState.folded {
+        let foldedChanged = nextState.folded != previousState.folded
+        if foldedChanged {
+            cancelTapAdvanceScroll?()
             let updatedVisibleBlocks = document.visibleBlocks(folded: nextState.folded)
             revealed = Set(updatedVisibleBlocks).subtracting(visible)
             visible = updatedVisibleBlocks
-            lineGeometry.rebuildAllStops(visible: visible)
+            lineGeometry.pruneHidden(visible: visible)
+            lineLayoutTick &+= 1
         } else {
             revealed = []
         }
@@ -366,14 +375,14 @@ final class ReaderCoordinator {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                if let previousLineY {
+                if !foldedChanged, let previousLineY {
                     setDirectLineY?(previousLineY, true)
                 }
                 state = nextState
             }
         }
 
-        if nextState.folded != previousState.folded {
+        if foldedChanged {
             library.apply(.fold(nextState.folded.sorted(), itemID: materialID))
         }
         if nextState.line != library.progress.lines[materialID] {
@@ -385,11 +394,27 @@ final class ReaderCoordinator {
             lastNarratedStop = nil
             onNarrationSeek?(targetLine.piece, targetLine.fraction)
         }
-        scrollLine(
-            targetLine,
-            viewportFraction: Self.tapAdvanceViewportFraction,
-            fromLineY: previousLineY
-        )
+        if foldedChanged {
+            pendingLineAlignment = targetLine
+            Task { @MainActor in
+                await Task.yield()
+                guard self.pendingLineAlignment == targetLine else {
+                    return
+                }
+                self.pendingLineAlignment = nil
+                self.scrollLine(
+                    targetLine,
+                    viewportFraction: Self.tapAdvanceViewportFraction,
+                    fromLineY: nil
+                )
+            }
+        } else {
+            scrollLine(
+                targetLine,
+                viewportFraction: Self.tapAdvanceViewportFraction,
+                fromLineY: previousLineY
+            )
+        }
     }
 
     func setNarrationFollowing() {
@@ -464,6 +489,7 @@ final class ReaderCoordinator {
         }
         if tracksLineLayout {
             lineLayoutTick &+= 1
+            alignPendingLineIfReady(updatedPiece: index)
         }
     }
 
@@ -473,6 +499,7 @@ final class ReaderCoordinator {
         }
         if tracksLineLayout {
             lineLayoutTick &+= 1
+            alignPendingLineIfReady(updatedPiece: nil)
         }
     }
 
@@ -481,6 +508,30 @@ final class ReaderCoordinator {
             return
         }
         lineLayoutTick &+= 1
+        alignPendingLineIfReady(updatedPiece: nil)
+    }
+
+    func invalidateLineLayout() {
+        cancelTapAdvanceScroll?()
+        setDirectLineY?(nil, false)
+        lineGeometry.rebuildAllStops(visible: visible)
+        if tracksLineLayout {
+            lineLayoutTick &+= 1
+        }
+    }
+
+    private func alignPendingLineIfReady(updatedPiece: Int?) {
+        guard let pending = pendingLineAlignment else {
+            return
+        }
+        if let updatedPiece, updatedPiece != pending.piece {
+            return
+        }
+        guard shown.contains(pending.piece), y(of: pending) != nil else {
+            return
+        }
+        pendingLineAlignment = nil
+        scrollToReadingLine(pending)
     }
 
     private func animation(for action: ReaderAction) -> Animation? {
@@ -491,6 +542,7 @@ final class ReaderCoordinator {
             REEDMotion.smooth
         case .toggleSection,
              .jumpToHeading,
+             .returnToReadingPlace,
              .foldAll,
              .opened,
              .scrolled,

@@ -317,7 +317,7 @@ struct TapAdvanceInstaller: UIViewRepresentable {
         private weak var attachedScrollView: UIScrollView?
         private lazy var tapRecognizer: UITapGestureRecognizer = {
             let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
-            recognizer.cancelsTouchesInView = false
+            recognizer.cancelsTouchesInView = true
             recognizer.delaysTouchesBegan = false
             recognizer.delaysTouchesEnded = false
             recognizer.delegate = self
@@ -361,6 +361,9 @@ struct TapAdvanceInstaller: UIViewRepresentable {
             guard isEnabled, reader.state.mode == .reading else {
                 return false
             }
+            if let attachedScrollView, hasActiveTextSelection(in: attachedScrollView) {
+                return false
+            }
             if let gripFrame = reader.lineGripFrame,
                let window = touch.window,
                gripFrame.insetBy(dx: -8, dy: -8).contains(touch.location(in: window)) {
@@ -384,10 +387,7 @@ struct TapAdvanceInstaller: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            guard let otherTap = otherGestureRecognizer as? UITapGestureRecognizer else {
-                return false
-            }
-            return otherTap.numberOfTapsRequired == 1
+            false
         }
 
         func gestureRecognizer(
@@ -395,10 +395,27 @@ struct TapAdvanceInstaller: UIViewRepresentable {
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             guard isEnabled,
-                  let otherTap = otherGestureRecognizer as? UITapGestureRecognizer else {
+                  otherGestureRecognizer is UITapGestureRecognizer else {
                 return false
             }
-            return otherTap.numberOfTapsRequired >= 2
+            guard let attachedScrollView,
+                  let otherView = otherGestureRecognizer.view else {
+                return true
+            }
+            return otherView.isDescendant(of: attachedScrollView)
+        }
+
+        private func hasActiveTextSelection(in rootView: UIView) -> Bool {
+            if let textInput = rootView as? UITextInput,
+               rootView.isFirstResponder,
+               let selectedRange = textInput.selectedTextRange,
+               !selectedRange.isEmpty {
+                return true
+            }
+            for subview in rootView.subviews where hasActiveTextSelection(in: subview) {
+                return true
+            }
+            return false
         }
     }
 }

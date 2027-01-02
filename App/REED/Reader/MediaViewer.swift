@@ -18,14 +18,24 @@ private struct MediaSource: ViewModifier {
     let url: URL
     @Environment(\.mediaPresenter) private var presenter: MediaPresenter?
     @Environment(\.mediaZoom) private var zoomNamespace
+    @Environment(\.isTapAdvanceActive) private var isTapAdvanceActive
 
     func body(content: Content) -> some View {
         if let presenter, let zoomNamespace {
             content
                 .contentShape(.rect)
-                .onTapGesture {
-                    presenter.open(url)
-                }
+                .gesture(
+                    TapGesture().onEnded {
+                        presenter.open(url)
+                    },
+                    isEnabled: !isTapAdvanceActive
+                )
+                .gesture(
+                    LongPressGesture().onEnded { _ in
+                        presenter.open(url)
+                    },
+                    isEnabled: isTapAdvanceActive
+                )
                 .matchedTransitionSource(id: url, in: zoomNamespace)
         } else {
             content

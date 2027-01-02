@@ -1,3 +1,4 @@
+import REEDCore
 import SwiftUI
 import UIKit
 
@@ -106,6 +107,8 @@ final class TapAdvanceScrollDriver {
     private var targetOffsetY: CGFloat = 0
     private var startLineY: CGFloat?
     private var targetLineY: CGFloat?
+    private var targetLine: ReadingLine?
+    private var viewportFraction: CGFloat?
     private var usesEaseInOut = false
     private var onComplete: (() -> Void)?
 
@@ -115,6 +118,8 @@ final class TapAdvanceScrollDriver {
         targetOffsetY: CGFloat,
         fromLineY: CGFloat?,
         toLineY: CGFloat?,
+        targetLine: ReadingLine? = nil,
+        viewportFraction: CGFloat? = nil,
         duration: TimeInterval,
         easeInOut: Bool = false,
         onComplete: (() -> Void)? = nil
@@ -128,6 +133,8 @@ final class TapAdvanceScrollDriver {
         self.targetOffsetY = targetOffsetY
         self.startLineY = fromLineY
         self.targetLineY = toLineY
+        self.targetLine = targetLine
+        self.viewportFraction = viewportFraction
         self.usesEaseInOut = easeInOut
         self.onComplete = onComplete
 
@@ -147,6 +154,8 @@ final class TapAdvanceScrollDriver {
         reader?.setDirectLineY?(nil, false)
         scrollView = nil
         reader = nil
+        targetLine = nil
+        viewportFraction = nil
         onComplete = nil
     }
 
@@ -154,6 +163,23 @@ final class TapAdvanceScrollDriver {
         guard let scrollView, let reader else {
             cancel()
             return
+        }
+        if let targetLine, let liveLineY = reader.y(of: targetLine) {
+            targetLineY = liveLineY
+            if let viewportFraction {
+                let targetY = ReaderCoordinator.scrollTargetY(
+                    forLineY: liveLineY,
+                    viewportHeight: reader.viewportHeight(),
+                    viewportFraction: viewportFraction
+                )
+                targetOffsetY = ReaderCoordinator.clampedContentOffsetY(
+                    forTargetY: targetY,
+                    contentHeight: scrollView.contentSize.height,
+                    viewportHeight: scrollView.bounds.height,
+                    topInset: scrollView.adjustedContentInset.top,
+                    bottomInset: scrollView.adjustedContentInset.bottom
+                )
+            }
         }
         let elapsed = CACurrentMediaTime() - startTime
         let progress = min(max(elapsed / duration, 0), 1)
@@ -178,7 +204,7 @@ final class TapAdvanceScrollDriver {
                 let nextLineY = startLineY + (targetLineY - startLineY) * eased
                 reader.setDirectLineY?(nextLineY, true)
             } else {
-                reader.setDirectLineY?(targetLineY, false)
+                reader.setDirectLineY?(nil, false)
             }
         }
         CATransaction.commit()
@@ -188,6 +214,8 @@ final class TapAdvanceScrollDriver {
             displayLink = nil
             self.scrollView = nil
             self.reader = nil
+            self.targetLine = nil
+            self.viewportFraction = nil
             self.onComplete = nil
             completion?()
         }

@@ -389,11 +389,14 @@ class PageBuild:
                     if self.level == 1:
                         title = entry[1]
                     heading_level = self.level
+                    text = '#' * heading_level + ' ' + title
                 elif re.fullmatch(r'(?:Chapter\s+\S+|Appendix\s+[A-Z])', title, re.I):
                     continue
+                elif re.fullmatch(r'<[^<>]+>', title):
+                    text = title
                 else:
                     heading_level = min(self.level + 1, 6) if self.level else 2
-                text = '#' * heading_level + ' ' + title
+                    text = '#' * heading_level + ' ' + title
             for note_number in self.reference_targets.get(id(block), []):
                 if note_number in self.defined_notes:
                     text += rf' \(^{{{note_number}}}\)'

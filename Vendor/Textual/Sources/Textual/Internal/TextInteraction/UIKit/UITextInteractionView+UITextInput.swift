@@ -17,9 +17,16 @@
     func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
       guard let selectionMenu, let range = (textRange as? TextRangeBox)?.wrappedValue else { return nil }
       let attributedText = model.attributedText(in: range)
-      let selected = SelectedText(text: attributedText.string, images: attributedText.images)
+      let selected = SelectedText(
+        text: attributedText.string,
+        images: attributedText.images,
+        url: attributedText.firstLinkURL
+      )
       guard !selected.isEmpty else { return nil }
-      return UIMenu(children: selectionMenu(selected) + suggestedActions)
+      return TextSelectionMenu.composedEditMenu(
+        appItems: selectionMenu(selected),
+        suggestedActions: suggestedActions
+      )
     }
 
     func text(in range: UITextRange) -> String? {

@@ -38,6 +38,7 @@ public struct ScrollToTopDisabler: UIViewRepresentable {
         }
         private weak var configuredScrollView: UIScrollView?
         private var offsetObservation: NSKeyValueObservation?
+        private var contentSizeObservation: NSKeyValueObservation?
         private var lastOverscroll: CGFloat = 0
 
         public override func didMoveToWindow() {
@@ -64,6 +65,10 @@ public struct ScrollToTopDisabler: UIViewRepresentable {
                     }
                     if configuredScrollView !== scrollView {
                         configuredScrollView = scrollView
+                        offsetObservation?.invalidate()
+                        offsetObservation = nil
+                        contentSizeObservation?.invalidate()
+                        contentSizeObservation = nil
                         lastOverscroll = 0
                         onScrollViewReady?(scrollView)
                         updateOverscrollObservation()
@@ -78,6 +83,8 @@ public struct ScrollToTopDisabler: UIViewRepresentable {
             guard onBottomOverscrollChange != nil, let scrollView = configuredScrollView else {
                 offsetObservation?.invalidate()
                 offsetObservation = nil
+                contentSizeObservation?.invalidate()
+                contentSizeObservation = nil
                 return
             }
             guard offsetObservation == nil else {
@@ -85,21 +92,30 @@ public struct ScrollToTopDisabler: UIViewRepresentable {
             }
             offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] activeScroll, _ in
                 MainActor.assumeIsolated {
-                    guard let self, let callback = self.onBottomOverscrollChange else {
-                        return
-                    }
-                    let overscroll = scrollViewBottomOverscroll(
-                        contentOffsetY: activeScroll.contentOffset.y,
-                        contentHeight: activeScroll.contentSize.height,
-                        boundsHeight: activeScroll.bounds.height,
-                        topInset: activeScroll.adjustedContentInset.top,
-                        bottomInset: activeScroll.adjustedContentInset.bottom
-                    )
-                    if abs(overscroll - self.lastOverscroll) >= 0.25 || (overscroll == 0 && self.lastOverscroll != 0) {
-                        self.lastOverscroll = overscroll
-                        callback(overscroll)
-                    }
+                    self?.emitOverscroll(for: activeScroll)
                 }
+            }
+            contentSizeObservation = scrollView.observe(\.contentSize, options: [.new]) { [weak self] activeScroll, _ in
+                MainActor.assumeIsolated {
+                    self?.emitOverscroll(for: activeScroll)
+                }
+            }
+        }
+
+        private func emitOverscroll(for activeScroll: UIScrollView) {
+            guard let callback = onBottomOverscrollChange else {
+                return
+            }
+            let overscroll = scrollViewBottomOverscroll(
+                contentOffsetY: activeScroll.contentOffset.y,
+                contentHeight: activeScroll.contentSize.height,
+                boundsHeight: activeScroll.bounds.height,
+                topInset: activeScroll.adjustedContentInset.top,
+                bottomInset: activeScroll.adjustedContentInset.bottom
+            )
+            if abs(overscroll - lastOverscroll) >= 0.25 || (overscroll == 0 && lastOverscroll != 0) {
+                lastOverscroll = overscroll
+                callback(overscroll)
             }
         }
     }

@@ -35,6 +35,8 @@ struct ReadingSession: View {
     @AppStorage(ReaderAppearance.lineKey) private var showsLine = false
     @AppStorage(ReaderAppearance.tapAdvanceLineKey) var tapAdvancesLine = false
     @AppStorage(ReaderAppearance.widthKey) private var width = ReaderWidth.comfortable
+    @AppStorage(ReaderAppearance.fontKey) private var readerFont = ReaderFont.system
+    @Environment(\.readerTextScale) private var readerTextScale
     @Namespace private var mediaZoom
     @State private var mediaPresenter = MediaPresenter()
     @State private var tapAdvanceDriver = TapAdvanceScrollDriver()
@@ -118,6 +120,8 @@ struct ReadingSession: View {
                         targetOffsetY: clampedOffsetY,
                         fromLineY: fromLineY,
                         toLineY: toLineY,
+                        targetLine: fromLineY != nil ? reader.state.line : nil,
+                        viewportFraction: fromLineY != nil ? ReaderCoordinator.tapAdvanceViewportFraction : nil,
                         duration: ReaderCoordinator.tapAdvanceDuration
                     )
                 }
@@ -136,10 +140,14 @@ struct ReadingSession: View {
                 offsetLocker.nextItem = nextContinueItem
                 guard canAdvance else {
                     offsetLocker.isPullArmed = false
+                    nextPull.reset()
                     return
                 }
                 if nextPull.update(overscroll: bottomOverscroll, isInteracting: interacting) {
                     completeArticle(nextItem: nextContinueItem)
+                }
+                if !interacting && !nextPull.isArmed {
+                    bottomOverscroll = 0
                 }
                 offsetLocker.isPullArmed = nextPull.isArmed
             },
@@ -223,7 +231,6 @@ struct ReadingSession: View {
                 canAdvance: canAdvance,
                 isAdvancing: upcomingArticle != nil,
                 isConfirmingComplete: isConfirmingComplete,
-                bottomOverscroll: bottomOverscroll,
                 nextPull: nextPull,
                 nextItem: activeNextItem
             ) {
@@ -366,8 +373,20 @@ struct ReadingSession: View {
         .animation(.snappy(duration: 0.22), value: returnTarget)
         .onGeometryChange(for: CGFloat.self) {
             $0.size.width
-        } action: {
-            containerWidth = $0
+        } action: { newWidth in
+            if containerWidth > 0, abs(newWidth - containerWidth) > 0.5 {
+                reader.invalidateLineLayout()
+            }
+            containerWidth = newWidth
+        }
+        .onChange(of: readerFont) {
+            reader.invalidateLineLayout()
+        }
+        .onChange(of: readerTextScale) {
+            reader.invalidateLineLayout()
+        }
+        .onChange(of: width) {
+            reader.invalidateLineLayout()
         }
         .onChange(of: showsLine) {
             reader.send(.showLine(showsLine))
@@ -380,6 +399,7 @@ struct ReadingSession: View {
             reader.send(.opened)
         }
         .environment(reader)
+        .environment(\.isTapAdvanceActive, tapAdvancesLine && reader.state.showsLine && reader.state.mode == .reading)
         .presentsMedia(mediaPresenter)
         .environment(\.mediaZoom, mediaZoom)
         .environment(\.mediaPresenter, mediaPresenter)

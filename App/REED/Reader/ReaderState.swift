@@ -74,6 +74,7 @@ enum ReaderAction {
     case plate(PlateAction)
     case toggleSection(Int)
     case jumpToHeading(Int)
+    case returnToReadingPlace(Int)
     case foldAll(Bool)
     case mark(AnnotationCommand, AnnotationTarget)
     case readThrough(Int?)
@@ -149,6 +150,12 @@ func readerReduce(_ state: ReaderState, _ action: ReaderAction, document: Reader
         }
         ReaderFold.reduce(&nextState.folded, action: .reveal(piece, document: document, removeSelf: true))
         applyReaderNavigation(&nextState, .jumpTo(piece, hiding: false))
+
+    case let .returnToReadingPlace(fallbackPiece):
+        let targetPiece = nextState.showsLine ? (nextState.line?.piece ?? fallbackPiece) : fallbackPiece
+        if document.blocks.indices.contains(targetPiece) {
+            ReaderFold.reduce(&nextState.folded, action: .reveal(targetPiece, document: document, removeSelf: false))
+        }
 
     case let .foldAll(closed):
         ReaderFold.reduce(&nextState.folded, action: .foldAll(closed, document: document))
