@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ARCH_DIR = Path(__file__).resolve().parent
 if str(ARCH_DIR) not in sys.path:
     sys.path.insert(0, str(ARCH_DIR))
 
-from rules import run_audit
-from swift_ast import FuncDecl, PropertyDecl, SwiftFileIR, TypeDecl, parse_swift_files
+from rules import run_audit  # noqa: E402
+from swift_ast import FuncDecl, PropertyDecl, SwiftFileIR, TypeDecl, parse_swift_files  # noqa: E402
 
 
 def _manifest() -> dict:
@@ -343,56 +343,118 @@ class ArchRulesTests(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("Error branch", hits[0].message)
 
-    def test_diagram_hides_logistics_splits_catch_and_links_http_to_python(self):
-        from diagram import build_diagram_model
-        from diagram_ui import render_diagram_html
+    def test_flow_auto_discovers_generic_swift_app_and_contrasts_commit_diff(self):
+        import subprocess
+
+        from flow import build_flow_model
+        from flow_ui import render_flow_html
 
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            swift_path = root / "App" / "REED" / "Server" / "MiniClient.swift"
-            swift_path.parent.mkdir(parents=True)
-            swift_path.write_text(
+            src_dir = root / "Sources" / "MiniApp"
+            src_dir.mkdir(parents=True)
+            (src_dir / "InventoryStore.swift").write_text(
                 "import Foundation\n"
-                "struct MiniClient {\n"
-                "    func startJob(url: URL) async throws {\n"
-                "        var req = authorizedRequest(path: \"jobs\", connection: conn)\n"
-                "        req.httpMethod = \"POST\"\n"
+                "final class InventoryStore {\n"
+                "    var items: [String] = []\n"
+                "    func commit(_ sku: String) {\n"
+                "        let trimmed = sku.trimmingCharacters(in: .whitespaces)\n"
+                "        guard !trimmed.isEmpty else {\n"
+                "            return\n"
+                "        }\n"
+                "        items.append(trimmed)\n"
                 "    }\n"
-                "    func run(url: URL) async {\n"
-                "        let alias = url\n"
-                "        do {\n"
-                "            try await startJob(url: alias)\n"
-                "            send(.done)\n"
-                "        } catch {\n"
-                "            send(.failed)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            order_file = src_dir / "OrderCoordinator.swift"
+            order_file.write_text(
+                "import Foundation\n"
+                "final class OrderCoordinator {\n"
+                "    var activeID: String? = nil\n"
+                "    let store: InventoryStore\n"
+                "    init(store: InventoryStore) { self.store = store }\n"
+                "    func send(_ action: OrderAction) {\n"
+                "        let previous = activeID\n"
+                "        let legacyTag = \"old\"\n"
+                "        switch action {\n"
+                "        case .place:\n"
+                "            activeID = \"sku-1\"\n"
+                "            store.commit(legacyTag)\n"
+                "        case .cancel:\n"
+                "            activeID = previous\n"
                 "        }\n"
                 "    }\n"
                 "}\n",
                 encoding="utf-8",
             )
-            py_path = root / "server" / "service.py"
-            py_path.parent.mkdir(parents=True)
-            py_path.write_text(
-                "@app.post('/jobs')\n"
-                "def start_job(req):\n"
-                "    return submit(req.url)\n"
-                "def submit(url):\n"
-                "    return url\n",
+            (src_dir / "OrderView.swift").write_text(
+                "import SwiftUI\n"
+                "struct OrderView: View {\n"
+                "    let coordinator: OrderCoordinator\n"
+                "    var body: some View { EmptyView() }\n"
+                "    func tapPlace() { coordinator.send(.place) }\n"
+                "}\n",
                 encoding="utf-8",
             )
-            model = build_diagram_model(root, _manifest())
-            start_flow = model["flows"]["MiniClient.startJob"]
-            self.assertEqual(len(start_flow["nodes"]), 1)
-            self.assertEqual(start_flow["nodes"][0]["label"], "POST /jobs")
-            self.assertEqual(start_flow["nodes"][0]["target"], "py:service.start_job")
 
-            run_flow = model["flows"]["MiniClient.run"]
-            labels = [n["label"] for n in run_flow["nodes"]]
-            self.assertNotIn("let alias = url", " ".join(labels))
-            self.assertTrue(any(e["kind"] == "error" for e in run_flow["edges"]))
+            git_env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+            }
+            subprocess.run(["git", "init", "-q"], cwd=root, env=git_env, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, env=git_env, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=root, env=git_env, check=True)
 
-            html = render_diagram_html(model, local_elk=False)
-            self.assertIn("MiniClient.startJob", html)
+            # Commit 2: purely delete `legacyTag`, replace `activeID = "sku-1"` with `"sku-2"`, keep `previous` unchanged
+            order_file.write_text(
+                "import Foundation\n"
+                "final class OrderCoordinator {\n"
+                "    var activeID: String? = nil\n"
+                "    let store: InventoryStore\n"
+                "    init(store: InventoryStore) { self.store = store }\n"
+                "    func send(_ action: OrderAction) {\n"
+                "        let previous = activeID\n"
+                "        switch action {\n"
+                "        case .place:\n"
+                "            activeID = \"sku-2\"\n"
+                "            store.commit(\"sku-2\")\n"
+                "        case .cancel:\n"
+                "            activeID = previous\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, env=git_env, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "update sku"], cwd=root, env=git_env, check=True)
+
+            model = build_flow_model(root=root, diff_spec="HEAD")
+            fns = model["functions"]
+            self.assertIn("OrderCoordinator.send", fns)
+            self.assertIn("InventoryStore.commit", fns)
+            self.assertIn("activeID", fns["OrderCoordinator.send"]["stateFields"])
+            proc_fids = {p["fnId"] for p in model["systemProcesses"]}
+            self.assertIn("OrderCoordinator.send", proc_fids)
+            self.assertIn("InventoryStore.commit", proc_fids)
+            self.assertTrue(len(model["systemBuses"]) >= 1)
+
+            order_proc = next(p for p in model["systemProcesses"] if p["fnId"] == "OrderCoordinator.send")
+            self.assertTrue(any(t["case"] == "place" for t in order_proc["triggers"]))
+
+            body = fns["OrderCoordinator.send"]["body"]
+            self.assertTrue(any(s.get("diff") == "unchanged" for s in body))
+            self.assertTrue(any(s.get("diff") == "deleted" and "legacyTag" in s.get("src", "") for s in body))
+            self.assertEqual(model["diff"]["changedFunctions"], ["OrderCoordinator.send"])
+
+            html = render_flow_html(model)
+            self.assertIn('data-theme="dark"', html)
+            self.assertIn('data-lod="1"', html)
+            self.assertIn("OrderCoordinator.send", html)
+            self.assertIn("update sku", html)
 
     def test_data_flow_catches_callback_bags_and_upward_mutating_closures(self):
         with TemporaryDirectory() as folder:

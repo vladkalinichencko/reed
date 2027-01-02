@@ -11,19 +11,19 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 ARCH_DIR = Path(__file__).resolve().parent
 ROOT = ARCH_DIR.parent
 if str(ARCH_DIR) not in sys.path:
     sys.path.insert(0, str(ARCH_DIR))
 
-from diagram import write_diagram
-from python_ast import parse_python_server
-from report import format_terminal_report, render_html_map, write_json_report
-from rules import AuditResult, run_audit
-from swift_ast import discover_swift_files, parse_swift_files
+from flow import write_flow  # noqa: E402
+from python_ast import parse_python_server  # noqa: E402
+from report import format_terminal_report, render_html_map, write_json_report  # noqa: E402
+from rules import AuditResult, run_audit  # noqa: E402
+from swift_ast import discover_swift_files, parse_swift_files  # noqa: E402
 
 
 def default_output_dir() -> Path:
@@ -37,7 +37,8 @@ def main() -> int:
     parser.add_argument("--html", action="store_true", help="Write interactive HTML map outside repo.")
     parser.add_argument("--html-out", help="Custom output path for HTML map.")
     parser.add_argument("--json", action="store_true", help="Write JSON audit outside repo.")
-    parser.add_argument("--diagram", "--explore", dest="diagram", action="store_true", help="Write interactive ELK block diagram HTML outside repo.")
+    parser.add_argument("--flow", "--diagram", "--explore", dest="flow", action="store_true", help="Write interactive living-system flow HTML outside repo.")
+    parser.add_argument("--diff", dest="diff_spec", default=None, help="Contrast a git commit, range, or 'working' in the flow visualization.")
     args = parser.parse_args()
 
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
@@ -70,9 +71,9 @@ def main() -> int:
         write_json_report(result, json_path)
         print(f"JSON audit written to: {json_path}")
 
-    if args.diagram:
-        diagram_path = write_diagram(ROOT, manifest, default_output_dir())
-        print(f"Block diagram written to: {diagram_path}")
+    if args.flow or args.diff_spec:
+        flow_path, _ = write_flow(ROOT, default_output_dir() / "flow.html", diff_spec=args.diff_spec)
+        print(f"Flow visualization written to: {flow_path}")
 
     error_count = sum(1 for v in result.violations if v.severity == "error")
     return 0 if error_count == 0 else 1

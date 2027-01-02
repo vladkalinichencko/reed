@@ -18,7 +18,9 @@ Runs automatically inside `python3 scripts/guards.py` and GitHub Actions `fast-c
 ```sh
 python3 arch/test_arch.py
 python3 arch/check.py
-python3 arch/check.py --html --json
+python3 arch/flow.py --open
+python3 arch/flow.py --diff HEAD --open
+python3 arch/flow.py --root /path/to/any-swift-repo --open
 ```
 
-Generated HTML maps and JSON audits are written outside the repository to `~/Library/Application Support/REED/arch/` so Xcode never triggers spurious rebuilds.
+Generated HTML maps, flow visualizations, and JSON audits are written outside the repository to `~/Library/Application Support/REED/arch/` so Xcode never triggers spurious rebuilds.
