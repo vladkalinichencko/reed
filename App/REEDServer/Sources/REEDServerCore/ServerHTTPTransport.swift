@@ -133,6 +133,62 @@ final class ServerHTTPTransport: @unchecked Sendable {
         }
     }
 
+    func submitVideo(url: URL) async throws -> ServerJob {
+        let token = try await keychain.readToken()
+        let endpoint = baseURL.appendingPathComponent("videos")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(SubmitVideoPayload(url: url.absoluteString))
+
+        let data = try await performAuthorizedRequest(
+            request,
+            failureSummary: "Could not submit video to REED server."
+        )
+        do {
+            return try ServerWireDecoder.decodeJob(
+                from: data,
+                overrideSource: .other(kind: "videoFile", target: url.absoluteString)
+            )
+        } catch {
+            throw ServerControlError(
+                summary: "REED server returned an unexpected response.",
+                code: "invalid_response",
+                technicalDetail: "POST /videos decode failed: \(error)"
+            )
+        }
+    }
+
+    func submitCaptions(url: URL, folders: [String]) async throws -> ServerJob {
+        let token = try await keychain.readToken()
+        let endpoint = baseURL
+            .appendingPathComponent("jobs")
+            .appendingPathComponent("captions")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(SubmitWebsitePayload(url: url.absoluteString, folders: folders))
+
+        let data = try await performAuthorizedRequest(
+            request,
+            failureSummary: "Could not submit captions refresh to REED server."
+        )
+        do {
+            return try ServerWireDecoder.decodeJob(
+                from: data,
+                overrideSource: .other(kind: "captions", target: url.absoluteString)
+            )
+        } catch {
+            throw ServerControlError(
+                summary: "REED server returned an unexpected response.",
+                code: "invalid_response",
+                technicalDetail: "POST /jobs/captions decode failed: \(error)"
+            )
+        }
+    }
+
     func importFile(at fileURL: URL) async throws -> ServerJob {
         let fileSize: Int
         do {
@@ -338,4 +394,8 @@ final class ServerHTTPTransport: @unchecked Sendable {
 private struct SubmitWebsitePayload: Encodable {
     let url: String
     let folders: [String]
+}
+
+private struct SubmitVideoPayload: Encodable {
+    let url: String
 }

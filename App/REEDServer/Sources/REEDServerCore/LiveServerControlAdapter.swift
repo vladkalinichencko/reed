@@ -192,6 +192,14 @@ public final class LiveServerControlAdapter: ServerControlPort, @unchecked Senda
         try await http.submitWebsite(url: url, folders: folders)
     }
 
+    public func submitVideo(url: URL) async throws -> ServerJob {
+        try await http.submitVideo(url: url)
+    }
+
+    public func submitCaptions(url: URL, folders: [String]) async throws -> ServerJob {
+        try await http.submitCaptions(url: url, folders: folders)
+    }
+
     public func importFile(at fileURL: URL) async throws -> ServerJob {
         try await http.importFile(at: fileURL)
     }
@@ -291,6 +299,19 @@ public final class LiveServerControlAdapter: ServerControlPort, @unchecked Senda
                 summary: "macOS could not open the REED server logs.",
                 code: "open_failed",
                 technicalDetail: "Workspace open returned false for \(target.path)"
+            )
+        }
+    }
+
+    public func openURL(_ url: URL) async throws {
+        let opened = await MainActor.run {
+            NSWorkspace.shared.open(url)
+        }
+        if !opened {
+            throw ServerControlError(
+                summary: "macOS could not open '\(url.absoluteString)'.",
+                code: "open_failed",
+                technicalDetail: "Workspace open returned false for \(url.absoluteString)"
             )
         }
     }

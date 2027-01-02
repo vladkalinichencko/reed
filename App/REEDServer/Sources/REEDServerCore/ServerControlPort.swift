@@ -37,6 +37,8 @@ public protocol ServerControlPort: Sendable {
     func ensureToken() async throws -> String
     func rotateToken() async throws -> String
     func submitWebsite(url: URL, folders: [String]) async throws -> ServerJob
+    func submitVideo(url: URL) async throws -> ServerJob
+    func submitCaptions(url: URL, folders: [String]) async throws -> ServerJob
     func importFile(at fileURL: URL) async throws -> ServerJob
     func listDiskJobs() async -> [ServerJob]?
     func cancelJob(id: String) async throws
@@ -46,6 +48,7 @@ public protocol ServerControlPort: Sendable {
     func copyToPasteboard(_ text: String) async
     func openCloudFolder() async throws
     func openServerLogs() async throws
+    func openURL(_ url: URL) async throws
 }
 
 public enum ServerWireDecoder {

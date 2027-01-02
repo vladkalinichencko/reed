@@ -13,6 +13,16 @@ final class REEDServerAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum REEDServerEntrypoint {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.contains("--mcp") {
+            Foundation.exit(MCPServer.runStdioBlocking())
+        }
+        REEDServerApp.main()
+    }
+}
+
 struct REEDServerApp: App {
     @NSApplicationDelegateAdaptor(REEDServerAppDelegate.self) private var appDelegate
 

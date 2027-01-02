@@ -10,6 +10,8 @@ actor FakeServerControlPort: ServerControlPort {
     var ensureTokenHandler: (@Sendable () async throws -> String)?
     var rotateTokenHandler: @Sendable () async throws -> String
     var submitWebsiteHandler: @Sendable (URL, [String]) async throws -> ServerJob
+    var submitVideoHandler: @Sendable (URL) async throws -> ServerJob
+    var submitCaptionsHandler: @Sendable (URL, [String]) async throws -> ServerJob
     var importFileHandler: @Sendable (URL) async throws -> ServerJob
     var diskJobsHandler: @Sendable () async -> [ServerJob]?
     var cancelJobHandler: @Sendable (String) async throws -> Void
@@ -26,10 +28,13 @@ actor FakeServerControlPort: ServerControlPort {
     private(set) var rotateTokenCalls = 0
     private(set) var setLaunchAtLoginCalls: [Bool] = []
     private(set) var submittedWebsites: [(url: URL, folders: [String])] = []
+    private(set) var submittedVideos: [URL] = []
+    private(set) var submittedCaptions: [(url: URL, folders: [String])] = []
     private(set) var importedFiles: [URL] = []
     private(set) var cancelledJobIDs: [String] = []
     private(set) var openCloudFolderCalls = 0
     private(set) var openServerLogsCalls = 0
+    private(set) var openedURLs: [URL] = []
 
     init(
         snapshot: ServerSnapshot = ServerSnapshot(
@@ -63,6 +68,20 @@ actor FakeServerControlPort: ServerControlPort {
             ServerJob(
                 id: "job-url-1",
                 source: .website(url: url.absoluteString, folders: folders),
+                phase: .queued
+            )
+        }
+        self.submitVideoHandler = { url in
+            ServerJob(
+                id: "job-video-1",
+                source: .other(kind: "videoFile", target: url.absoluteString),
+                phase: .queued
+            )
+        }
+        self.submitCaptionsHandler = { url, _ in
+            ServerJob(
+                id: "job-captions-1",
+                source: .other(kind: "captions", target: url.absoluteString),
                 phase: .queued
             )
         }
@@ -195,6 +214,19 @@ actor FakeServerControlPort: ServerControlPort {
         return try await submitWebsiteHandler(url, folders)
     }
 
+    func submitVideo(url: URL) async throws -> ServerJob {
+        submittedVideos.append(url)
+        return try await submitVideoHandler(url)
+    }
+
+    func submitCaptions(
+        url: URL,
+        folders: [String]
+    ) async throws -> ServerJob {
+        submittedCaptions.append((url: url, folders: folders))
+        return try await submitCaptionsHandler(url, folders)
+    }
+
     func importFile(at fileURL: URL) async throws -> ServerJob {
         importedFiles.append(fileURL)
         return try await importFileHandler(fileURL)
@@ -224,6 +256,10 @@ actor FakeServerControlPort: ServerControlPort {
     func openServerLogs() async throws {
         openServerLogsCalls += 1
         try await openServerLogsHandler()
+    }
+
+    func openURL(_ url: URL) async throws {
+        openedURLs.append(url)
     }
 }
 
